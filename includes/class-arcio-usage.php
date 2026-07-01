@@ -48,7 +48,7 @@ class Arcio_Usage {
 	public static function is_premium(): bool {
 		static $result = null;
 		if ( $result === null ) {
-			$result = function_exists( 'arcio_fs' ) && arcio_fs()->can_use_premium_code__premium_only();
+			$result = function_exists( 'arcio_fs' ) && arcio_fs()->can_use_premium_code();
 		}
 		return $result;
 	}

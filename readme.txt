@@ -3,7 +3,7 @@ Contributors: arcio, gent3861
 Tags: internal links, seo, internal linking, ai, link building
 Requires at least: 6.0
 Tested up to: 7.0
-Stable tag: 3.1.8
+Stable tag: 3.1.9
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -116,6 +116,9 @@ Yes, anytime, from your Arcio account. Your plan stays active through the end of
 3. Settings page with analysis preferences and link insertion guardrails.
 
 == Changelog ==
+
+= 3.1.9 =
+* Fixed: Premium license status was never recognized after upgrading — the plugin checked a code-package flag instead of the actual license, so paying customers kept seeing free-plan quota limits and upgrade prompts. License status now unlocks correctly as soon as it syncs, no reinstall needed.
 
 = 3.1.8 =
 * Compatibility: Tested up to WordPress 7.0.
