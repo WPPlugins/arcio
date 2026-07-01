@@ -3,7 +3,7 @@
  * Plugin Name: Arcio - AI Internal Linking
  * Plugin URI: https://getarcio.com/
  * Description: An advanced internal linking plugin leveraging LLM APIs to analyze content and suggest contextual links.
- * Version: 3.1.9
+ * Version: 3.2.1
  * Requires at least: 6.0
  * Tested up to: 7.0
  * Requires PHP: 7.4
@@ -46,8 +46,9 @@ if ( function_exists( 'arcio_fs' ) ) {
 					'public_key'          => 'pk_7db6bb56fbe96a2be4f1d7dd8cb4e',
 					'is_premium'          => false,
 					'premium_suffix'      => 'Pro',
-					// If your plugin is a serviceware, set this option to false.
-					'has_premium_version' => true,
+					// No separate premium package exists — Pro features are unlocked
+					// in this single package at runtime via can_use_premium_code().
+					'has_premium_version' => false,
 					'has_addons'          => false,
 					'has_paid_plans'      => true,
 					'is_org_compliant'    => true,
@@ -281,7 +282,7 @@ if ( function_exists( 'arcio_fs' ) ) {
 		define( 'ARCIO_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 	}
 	if ( ! defined( 'ARCIO_VERSION' ) ) {
-		define( 'ARCIO_VERSION', '3.1.9' );
+		define( 'ARCIO_VERSION', '3.2.1' );
 	}
 	define( 'ARCIO_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 	define( 'ARCIO_DB_VERSION', '1.3' );
