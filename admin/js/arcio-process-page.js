@@ -6,6 +6,11 @@ jQuery( function ( $ ) {
 	var remaining  = isPremium ? Infinity : parseInt( quota.remaining, 10 );
 	var currentFilter = 'all';
 
+	// Only ever link to http(s) URLs — rejects javascript: and other schemes.
+	function safeHttpUrl( url ) {
+		return ( typeof url === 'string' && /^https?:\/\//i.test( url ) ) ? url : '';
+	}
+
 	// ── Filter tabs ──────────────────────────────────────────────────────────
 	$( '.arcio-filter-btn' ).on( 'click', function () {
 		$( '.arcio-filter-btn' ).removeClass( 'is-active' );
@@ -77,7 +82,7 @@ jQuery( function ( $ ) {
 				arcioProcessPageData.i18n.only + ' ' + remaining + ' ' +
 				arcioProcessPageData.i18n.ofThe + ' ' + count + ' ' +
 				arcioProcessPageData.i18n.selectedPostsWillBeProcessed +
-				( quota.upgrade_url ? ' ' + $('<a>').attr('href', quota.upgrade_url).text(arcioProcessPageData.i18n.upgradeForUnlimited)[0].outerHTML : '' ) +
+				( safeHttpUrl( quota.upgrade_url ) ? ' ' + $('<a>').attr('href', safeHttpUrl( quota.upgrade_url )).text(arcioProcessPageData.i18n.upgradeForUnlimited)[0].outerHTML : '' ) +
 				'</span>'
 			);
 		} else {
@@ -193,8 +198,11 @@ jQuery( function ( $ ) {
 						var errData = response.data || {};
 						row.removeClass( 'is-processing' ).addClass( 'is-error' );
 						var msg = errData.message || arcioProcessPageData.i18n.error;
-						$( '#result-' + postId ).html(
-							'<span style="color:#d63638;font-size:12px" title="' + $( '<div>' ).text( msg ).html() + '">&#10007; ' + arcioProcessPageData.i18n.failed + '</span>'
+						$( '#result-' + postId ).empty().append(
+							$( '<span>' )
+								.css( { color: '#d63638', 'font-size': '12px' } )
+								.attr( 'title', msg )
+								.text( '✗ ' + arcioProcessPageData.i18n.failed )
 						);
 
 						if ( errData.limit_reached ) {
@@ -243,8 +251,9 @@ jQuery( function ( $ ) {
 		$( '#arcio-process-results' ).show();
 
 		var msg = arcioProcessPageData.i18n.monthlyLimitReached;
-		if ( upgradeUrl ) {
-			msg += ' ' + $('<a>').attr('href', upgradeUrl).text(arcioProcessPageData.i18n.upgradeToProUnlimited)[0].outerHTML;
+		var safeUpgradeUrl = safeHttpUrl( upgradeUrl );
+		if ( safeUpgradeUrl ) {
+			msg += ' ' + $('<a>').attr('href', safeUpgradeUrl).text(arcioProcessPageData.i18n.upgradeToProUnlimited)[0].outerHTML;
 		}
 		$( '#arcio-results-summary' ).html( msg );
 		$( '#arcio-process-btn' ).prop( 'disabled', true );

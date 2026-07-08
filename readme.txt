@@ -3,7 +3,7 @@ Contributors: arcio, gent3861
 Tags: internal links, seo, internal linking, ai, link building
 Requires at least: 6.0
 Tested up to: 7.0
-Stable tag: 3.2.1
+Stable tag: 3.2.2
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -116,6 +116,13 @@ Yes, anytime, from your Arcio account. Your plan stays active through the end of
 3. Settings page with analysis preferences and link insertion guardrails.
 
 == Changelog ==
+
+= 3.2.2 =
+* Security: Debug log file now uses an unpredictable filename and stronger server access rules (adds Apache 2.4 `Require all denied`), preventing direct download on hosts that ignore `.htaccess`.
+* Security: Password-protected posts are no longer embedded for semantic search and can no longer appear in search candidates; embeddings are purged when a post is unpublished, trashed, or password-protected.
+* Security: Hardened admin-screen error tooltips and upgrade links against markup injection; relay error messages are sanitized on receipt.
+* Security: Reverting a suggestion now re-checks per-post edit permission, matching all other actions.
+* Fixed: Cold-cache semantic search no longer generates the same embedding twice; index statistics are cached briefly to reduce load.
 
 = 3.2.1 =
 * Fixed: Plugin incorrectly showed as the free version with an upgrade prompt after activating a Pro license, since it was configured to expect a separate downloadable Pro package that doesn't exist. Pro now unlocks in place, no separate download needed.

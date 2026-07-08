@@ -134,6 +134,14 @@ class Arcio_Vector_Search_API {
 			);
 		}
 
+		if ( '' !== $post->post_password ) {
+			return new \WP_Error(
+				'post_protected',
+				__( 'Password-protected posts cannot be used for link candidate search.', 'arcio' ),
+				[ 'status' => 422 ]
+			);
+		}
+
 		if ( ! current_user_can( 'edit_post', $post_id ) ) {
 			return new \WP_Error(
 				'rest_forbidden',
@@ -209,6 +217,7 @@ class Arcio_Vector_Search_API {
 		$map = [
 			'post_not_found'      => 404,
 			'post_not_published'  => 422,
+			'post_protected'      => 422,
 			'no_api_key'          => 503,
 			'index_too_large'     => 507,
 			'gemini_api_error'    => 502,

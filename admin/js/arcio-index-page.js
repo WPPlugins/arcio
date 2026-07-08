@@ -15,8 +15,13 @@ jQuery( function ( $ ) {
 		var row = $( '#index-row-' + postId );
 		if ( ! row.length ) return;
 		var label = arcioIndexPageData.i18n.error;
-		var title = message ? ' title="' + $( '<div>' ).text( message ).html() + '"' : '';
-		row.find( 'td:nth-child(5)' ).html( '<span style="color:#d63638;cursor:default"' + title + '>' + label + ' &#9432;</span>' );
+		var badge = $( '<span>' )
+			.css( { color: '#d63638', cursor: 'default' } )
+			.text( label + ' ⓘ' );
+		if ( message ) {
+			badge.attr( 'title', message );
+		}
+		row.find( 'td:nth-child(5)' ).empty().append( badge );
 		row.find( '.arcio-reindex-btn' ).text( arcioIndexPageData.i18n.reindex ).prop( 'disabled', false );
 	}
 

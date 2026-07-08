@@ -474,11 +474,10 @@ class Arcio_Analyzer {
 			return null;
 		}
 
-		$target_url = esc_url_raw( $data['target_url'] ?? get_permalink( $target_post_id ) );
-
-		if ( strpos( $target_url, home_url() ) !== 0 ) {
-			return null;
-		}
+		// Ignore any LLM-supplied URL entirely — the site's own permalink is
+		// authoritative (a prefix check on home_url() could be defeated by
+		// lookalike hosts such as example.com.attacker.tld).
+		$target_url = get_permalink( $target_post_id );
 
 		$llm_confidence = isset( $data['confidence'] ) ? (float) $data['confidence'] : 0.0;
 		$llm_confidence = max( 0.0, min( 1.0, $llm_confidence ) );

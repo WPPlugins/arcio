@@ -6,10 +6,13 @@ class Arcio_Linker {
 	/**
 	 * Apply a single suggestion by inserting a hyperlink into the source post content.
 	 *
-	 * @param int $suggestion_id
+	 * @param int  $suggestion_id
+	 * @param bool $skip_cap_check Pass true ONLY from background/cron callbacks with
+	 *                             no user context; user-initiated calls must leave
+	 *                             this false so the per-post edit_post check runs.
 	 * @return true|WP_Error
 	 */
-	public function apply_suggestion( int $suggestion_id ): true|WP_Error {
+	public function apply_suggestion( int $suggestion_id, bool $skip_cap_check = false ): true|WP_Error {
 		global $wpdb;
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
@@ -34,7 +37,7 @@ class Arcio_Linker {
 			return new WP_Error( 'post_not_found', __( 'Source post not found.', 'arcio' ) );
 		}
 
-		if ( ! wp_doing_cron() && ! did_action( 'action_scheduler_run_queue' ) && ! current_user_can( 'edit_post', $post->ID ) ) {
+		if ( ! $skip_cap_check && ! wp_doing_cron() && ! current_user_can( 'edit_post', $post->ID ) ) {
 			return new WP_Error( 'permission_denied', __( 'You do not have permission to edit this post.', 'arcio' ) );
 		}
 
@@ -195,10 +198,12 @@ class Arcio_Linker {
 	/**
 	 * Revert an applied suggestion by removing the inserted hyperlink from post content.
 	 *
-	 * @param int $suggestion_id
+	 * @param int  $suggestion_id
+	 * @param bool $skip_cap_check Pass true ONLY from background/cron callbacks with
+	 *                             no user context.
 	 * @return true|WP_Error
 	 */
-	public function revert_suggestion( int $suggestion_id ): true|WP_Error {
+	public function revert_suggestion( int $suggestion_id, bool $skip_cap_check = false ): true|WP_Error {
 		global $wpdb;
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
@@ -223,7 +228,7 @@ class Arcio_Linker {
 			return new WP_Error( 'post_not_found', __( 'Source post not found.', 'arcio' ) );
 		}
 
-		if ( ! wp_doing_cron() && ! did_action( 'action_scheduler_run_queue' ) && ! current_user_can( 'edit_post', $post->ID ) ) {
+		if ( ! $skip_cap_check && ! wp_doing_cron() && ! current_user_can( 'edit_post', $post->ID ) ) {
 			return new WP_Error( 'permission_denied', __( 'You do not have permission to edit this post.', 'arcio' ) );
 		}
 

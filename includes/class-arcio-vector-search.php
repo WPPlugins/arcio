@@ -74,6 +74,10 @@ class Arcio_Vector_Search {
 
 		// Clean up embeddings when a post is permanently deleted.
 		add_action( 'before_delete_post', [ static::class, 'on_before_delete_post' ] );
+
+		// Purge stale embeddings when a post leaves the publish status
+		// (unpublish, trash, revert to draft, etc.).
+		add_action( 'transition_post_status', [ static::class, 'on_transition_post_status' ], 10, 3 );
 	}
 
 	// -------------------------------------------------------------------------
@@ -97,11 +101,17 @@ class Arcio_Vector_Search {
 			return;
 		}
 
-		if ( 'publish' !== $post->post_status ) {
+		if ( ! in_array( $post->post_type, [ 'post', 'page' ], true ) ) {
 			return;
 		}
 
-		if ( ! in_array( $post->post_type, [ 'post', 'page' ], true ) ) {
+		// Password-protected posts must never be embedded or sent to the relay —
+		// their content is gated in WP but a stored embedding/excerpt would bypass
+		// that gate. Purge any embedding left from before the password was set.
+		if ( 'publish' !== $post->post_status || '' !== $post->post_password ) {
+			if ( '' !== $post->post_password ) {
+				( new self() )->delete_embedding( $post_id );
+			}
 			return;
 		}
 
@@ -143,6 +153,21 @@ class Arcio_Vector_Search {
 	public static function on_before_delete_post( int $post_id ): void {
 		$instance = new self();
 		$instance->delete_embedding( $post_id );
+	}
+
+	/**
+	 * Purge the embedding when a post transitions out of the publish status,
+	 * so unpublished/trashed content can no longer surface in search results.
+	 *
+	 * @param string   $new_status New post status.
+	 * @param string   $old_status Old post status.
+	 * @param \WP_Post $post       Post object.
+	 * @return void
+	 */
+	public static function on_transition_post_status( string $new_status, string $old_status, \WP_Post $post ): void {
+		if ( 'publish' === $old_status && 'publish' !== $new_status ) {
+			( new self() )->delete_embedding( $post->ID );
+		}
 	}
 
 	// -------------------------------------------------------------------------
@@ -223,6 +248,12 @@ class Arcio_Vector_Search {
 
 		if ( ! $post ) {
 			return new \WP_Error( 'post_not_found', "Post {$post_id} not found." );
+		}
+
+		// Never build embed text for password-protected posts — this guard sits
+		// on the shared path so no embed route can leak protected content.
+		if ( '' !== $post->post_password ) {
+			return new \WP_Error( 'post_protected', "Post {$post_id} is password-protected and cannot be embedded." );
 		}
 
 		$title   = wp_strip_all_tags( get_the_title( $post ) );
@@ -414,7 +445,7 @@ class Arcio_Vector_Search {
 		foreach ( $top_ids as $candidate_post_id ) {
 			$candidate_post = get_post( (int) $candidate_post_id );
 
-			if ( ! $candidate_post || 'publish' !== $candidate_post->post_status ) {
+			if ( ! $candidate_post || 'publish' !== $candidate_post->post_status || '' !== $candidate_post->post_password ) {
 				continue;
 			}
 
@@ -467,21 +498,28 @@ class Arcio_Vector_Search {
 			}
 		}
 
-		// No stored embedding — generate one now and persist it.
-		$text = $this->build_embed_text( $post_id );
+		// No stored embedding — generate and persist it once, then read it back
+		// (a single relay call instead of the previous embed-then-re-embed).
+		$stored = $this->store_embedding( $post_id );
 
-		if ( is_wp_error( $text ) ) {
-			return $text;
+		if ( is_wp_error( $stored ) ) {
+			return $stored;
 		}
 
-		$embedding = $this->get_embedding( $text );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$row = $wpdb->get_row(
+			$wpdb->prepare(
+				"SELECT embedding FROM `{$table}` WHERE post_id = %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+				$post_id
+			)
+		);
 
-		if ( is_wp_error( $embedding ) ) {
-			return $embedding;
+		$embedding = $row ? json_decode( $row->embedding, true ) : null;
+
+		if ( ! is_array( $embedding ) || empty( $embedding ) ) {
+			return new \WP_Error( 'embedding_missing', "Embedding for post {$post_id} could not be generated." );
 		}
 
-		// Persist for future requests.
-		$this->store_embedding( $post_id );
 		set_transient( $cache_key, $embedding, self::TRANSIENT_TTL );
 
 		return $embedding;
@@ -569,12 +607,19 @@ class Arcio_Vector_Search {
 	public static function get_index_stats(): array {
 		global $wpdb;
 
+		// Cache briefly — computing staleness re-hashes every indexed post's
+		// content, which is too expensive to run on every /stats request.
+		$cached = get_transient( 'arcio_vector_stats' );
+		if ( is_array( $cached ) ) {
+			return $cached;
+		}
+
 		$table = $wpdb->prefix . self::TABLE_BASE;
 
-		// Count all published posts + pages.
+		// Count all published, non-password-protected posts + pages.
 		$total = (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 			$wpdb->prepare(
-				"SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_status = %s AND post_type IN ('post','page')",
+				"SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_status = %s AND post_type IN ('post','page') AND post_password = ''",
 				'publish'
 			)
 		);
@@ -608,12 +653,16 @@ class Arcio_Vector_Search {
 			}
 		}
 
-		return [
+		$stats = [
 			'total_posts' => $total,
 			'indexed'     => $indexed,
 			'stale'       => $stale,
 			'missing'     => max( 0, $total - $indexed ),
 		];
+
+		set_transient( 'arcio_vector_stats', $stats, 5 * MINUTE_IN_SECONDS );
+
+		return $stats;
 	}
 
 	/**
@@ -636,6 +685,7 @@ class Arcio_Vector_Search {
 			$posts = get_posts( [
 				'post_type'      => [ 'post', 'page' ],
 				'post_status'    => 'publish',
+				'has_password'   => false,
 				'posts_per_page' => $batch_size,
 				'paged'          => $page,
 				'fields'         => 'ids',

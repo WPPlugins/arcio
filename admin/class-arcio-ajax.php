@@ -610,7 +610,22 @@ class Arcio_Ajax {
 	public function handle_revert_suggestion(): void {
 		$this->verify_request( 'suggestions' );
 
-		$id     = absint( $_POST['suggestion_id'] ?? 0 );
+		global $wpdb;
+
+		$id = absint( $_POST['suggestion_id'] ?? 0 );
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$source_post_id = (int) $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT source_post_id FROM {$wpdb->prefix}arcio_suggestions WHERE id = %d",
+				$id
+			)
+		);
+
+		if ( ! $source_post_id || ! current_user_can( 'edit_post', $source_post_id ) ) {
+			wp_send_json_error( [ 'message' => __( 'Insufficient permissions to edit this post.', 'arcio' ) ], 403 );
+		}
+
 		$linker = new Arcio_Linker();
 		$result = $linker->revert_suggestion( $id );
 

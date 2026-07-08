@@ -249,11 +249,15 @@ class Arcio_Relay_Client {
 		$data = json_decode( $body, true );
 
 		if ( 200 !== (int) $code ) {
-			$msg = $data['message'] ?? sprintf(
-				/* translators: %s: HTTP status code */
-				__( 'Arcio relay returned HTTP %s.', 'arcio' ),
-				$code
-			);
+			// Sanitize the relay-supplied message at ingestion — it flows into
+			// admin notices, tooltips and logs.
+			$msg = ( is_array( $data ) && ! empty( $data['message'] ) && is_string( $data['message'] ) )
+				? sanitize_text_field( $data['message'] )
+				: sprintf(
+					/* translators: %s: HTTP status code */
+					__( 'Arcio relay returned HTTP %s.', 'arcio' ),
+					$code
+				);
 			return new \WP_Error( 'relay_embed_error', $msg );
 		}
 
@@ -299,7 +303,7 @@ class Arcio_Relay_Client {
 		}
 
 		if ( 200 !== (int) $code ) {
-			$msg = ( is_array( $data ) && ! empty( $data['message'] ) ) ? $data['message'] : sprintf(
+			$msg = ( is_array( $data ) && ! empty( $data['message'] ) && is_string( $data['message'] ) ) ? sanitize_text_field( $data['message'] ) : sprintf(
 				/* translators: %1$s: endpoint name, %2$d: HTTP status code */
 				__( 'Arcio %1$s service returned HTTP %2$d.', 'arcio' ),
 				$endpoint,

@@ -323,7 +323,10 @@ class Arcio_Background {
 					)
 				);
 				foreach ( $ids as $id ) {
-					$linker->apply_suggestion( (int) $id );
+					// Skip the per-post cap check: in the Action Scheduler path there
+					// is no user context, and in the AJAX path the handler already
+					// verified edit_post for this same source post.
+					$linker->apply_suggestion( (int) $id, true );
 				}
 			}
 		}
