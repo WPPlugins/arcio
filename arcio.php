@@ -3,10 +3,10 @@
  * Plugin Name: Arcio - AI Internal Linking
  * Plugin URI: https://getarcio.com/
  * Description: An advanced internal linking plugin leveraging LLM APIs to analyze content and suggest contextual links.
- * Version: 3.2.2
+ * Version: 3.2.3
  * Requires at least: 6.0
  * Tested up to: 7.0
- * Requires PHP: 7.4
+ * Requires PHP: 8.2
  * Author: Arcio
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -282,10 +282,35 @@ if ( function_exists( 'arcio_fs' ) ) {
 		define( 'ARCIO_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 	}
 	if ( ! defined( 'ARCIO_VERSION' ) ) {
-		define( 'ARCIO_VERSION', '3.2.2' );
+		define( 'ARCIO_VERSION', '3.2.3' );
 	}
 	define( 'ARCIO_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 	define( 'ARCIO_DB_VERSION', '1.3' );
+
+	// ---------------------------------------------------------------------------
+	// PHP version guard: the class files below use PHP 8.2 syntax. WordPress
+	// blocks installs/activations via the "Requires PHP" header, but an
+	// already-active plugin can still be loaded by an older PHP binary (e.g.
+	// WP-CLI or a host-level PHP downgrade) — bail here with a notice instead
+	// of a parse-time fatal in the class files.
+	// ---------------------------------------------------------------------------
+	if ( version_compare( PHP_VERSION, '8.2', '<' ) ) {
+		add_action(
+			'admin_notices',
+			function () {
+				echo '<div class="notice notice-error"><p>';
+				echo esc_html(
+					sprintf(
+						/* translators: %s: current PHP version */
+						__( 'Arcio requires PHP 8.2 or newer. Your server is running PHP %s, so Arcio is inactive until PHP is upgraded.', 'arcio' ),
+						PHP_VERSION
+					)
+				);
+				echo '</p></div>';
+			}
+		);
+		return;
+	}
 
 	// ---------------------------------------------------------------------------
 	// Helper: decode arcio_post_types with backward-compat for serialized data

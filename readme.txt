@@ -3,8 +3,8 @@ Contributors: arcio, gent3861
 Tags: internal links, seo, internal linking, ai, link building
 Requires at least: 6.0
 Tested up to: 7.0
-Stable tag: 3.2.2
-Requires PHP: 7.4
+Stable tag: 3.2.3
+Requires PHP: 8.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -116,6 +116,10 @@ Yes, anytime, from your Arcio account. Your plan stays active through the end of
 3. Settings page with analysis preferences and link insertion guardrails.
 
 == Changelog ==
+
+= 3.2.3 =
+* Compatibility: Minimum required PHP version is now correctly declared as 8.2 — the plugin's code already required it, but the previous declaration of 7.4 allowed activation on servers where the plugin could not run. WordPress now blocks installation on older PHP instead.
+* Fixed: Loading the plugin on a PHP version older than 8.2 (for example via WP-CLI using a different PHP binary) now shows an admin notice instead of causing a fatal error.
 
 = 3.2.2 =
 * Security: Debug log file now uses an unpredictable filename and stronger server access rules (adds Apache 2.4 `Require all denied`), preventing direct download on hosts that ignore `.htaccess`.
