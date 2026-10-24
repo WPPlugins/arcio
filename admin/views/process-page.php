@@ -96,7 +96,7 @@ $needs_processing_count = count( array_filter( $posts_data, fn( $p ) => $p['stat
 			</span>
 			<?php if ( ! empty( $quota['upgrade_url'] ) ) : ?>
 			<a href="<?php echo esc_url( $quota['upgrade_url'] ); ?>" class="arcio-quota-upgrade button button-primary button-small">
-				<?php esc_html_e( 'Upgrade to Pro — Unlimited Posts', 'arcio' ); ?>
+				<?php esc_html_e( 'Upgrade for more analyses', 'arcio' ); ?>
 			</a>
 			<?php endif; ?>
 		<?php else : ?>
@@ -104,7 +104,7 @@ $needs_processing_count = count( array_filter( $posts_data, fn( $p ) => $p['stat
 				<?php
 				printf(
 					/* translators: 1: remaining, 2: limit */
-					esc_html__( '%1$d of %2$d free posts remaining this month', 'arcio' ),
+					esc_html__( '%1$d of %2$d analyses left this month', 'arcio' ),
 					(int) $quota['remaining'],
 					(int) $quota['limit']
 				);
@@ -115,7 +115,7 @@ $needs_processing_count = count( array_filter( $posts_data, fn( $p ) => $p['stat
 			</div>
 			<?php if ( ! empty( $quota['upgrade_url'] ) ) : ?>
 			<a href="<?php echo esc_url( $quota['upgrade_url'] ); ?>" class="arcio-quota-upgrade-link">
-				<?php esc_html_e( 'Upgrade for unlimited →', 'arcio' ); ?>
+				<?php esc_html_e( 'See paid plans →', 'arcio' ); ?>
 			</a>
 			<?php endif; ?>
 		<?php endif; ?>
@@ -256,14 +256,15 @@ $needs_processing_count = count( array_filter( $posts_data, fn( $p ) => $p['stat
 		<?php if ( ! $quota['is_premium'] && ! empty( $quota['upgrade_url'] ) ) : ?>
 		<div class="arcio-upsell-nudge" id="arcio-post-run-nudge" style="display:none">
 			<p>
-				<?php esc_html_e( 'Want to process your entire site without limits?', 'arcio' ); ?>
+				<?php
+				printf(
+					/* translators: %d: free monthly analysis limit */
+					esc_html__( 'Need more than %d analyses a month?', 'arcio' ),
+					(int) Arcio_Usage::FREE_MONTHLY_LIMIT
+				);
+				?>
 				<a href="<?php echo esc_url( $quota['upgrade_url'] ); ?>">
-					<?php
-					printf(
-						/* translators: %s: price */
-						esc_html__( 'Arcio Pro starts at $4.99/month — unlimited posts, unlimited sites.', 'arcio' )
-					);
-					?>
+					<?php esc_html_e( 'Paid plans start at $9.99/month for 100 analyses (Starter). Growth, Pro and Scale include 500, 1,000 and 5,000 analyses a month.', 'arcio' ); ?>
 				</a>
 			</p>
 		</div>
@@ -291,7 +292,7 @@ wp_add_inline_script(
 			'only'                          => __( 'Only', 'arcio' ),
 			'ofThe'                         => __( 'of the', 'arcio' ),
 			'selectedPostsWillBeProcessed'  => __( 'selected posts will be processed this month.', 'arcio' ),
-			'upgradeForUnlimited'           => __( 'Upgrade for unlimited →', 'arcio' ),
+			'upgradeForUnlimited'           => __( 'See paid plans →', 'arcio' ),
 			'process'                       => __( 'Process', 'arcio' ),
 			'posts'                         => __( 'Post(s)', 'arcio' ),
 			'selectAtLeastOne'              => __( 'Select at least one post.', 'arcio' ),
@@ -307,8 +308,8 @@ wp_add_inline_script(
 			'newLinkSuggestions'            => __( 'new link suggestion(s) ready to review.', 'arcio' ),
 			'noLinkSuggestions'             => __( 'No new link suggestions were found.', 'arcio' ),
 			'monthlyLimitReached'           => __( 'Monthly limit reached. Posts processed so far are shown above.', 'arcio' ),
-			'upgradeToProUnlimited'         => __( 'Upgrade to Pro for unlimited processing →', 'arcio' ),
-			'freePostsRemainingThisMonth'   => __( 'free posts remaining this month', 'arcio' ),
+			'upgradeToProUnlimited'         => __( 'Upgrade your plan for more analyses →', 'arcio' ),
+			'freePostsRemainingThisMonth'   => __( 'analyses left this month', 'arcio' ),
 		],
 	] ) . ';',
 	'before'

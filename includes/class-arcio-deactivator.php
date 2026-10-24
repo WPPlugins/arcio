@@ -37,7 +37,13 @@ class Arcio_Deactivator {
 	 * @return void
 	 */
 	private static function clear_cron_events() {
-		$hooks = array( 'arcio_daily_cleanup' );
+		$hooks = array( 'arcio_daily_cleanup', 'arcio_embedding_migration_batch' );
+
+		// The embedding migration may be queued in Action Scheduler instead.
+		// It resumes from its saved state on reactivation.
+		if ( function_exists( 'as_unschedule_all_actions' ) ) {
+			as_unschedule_all_actions( 'arcio_embedding_migration_batch', array(), 'arcio' );
+		}
 
 		foreach ( $hooks as $hook ) {
 			$timestamp = wp_next_scheduled( $hook );

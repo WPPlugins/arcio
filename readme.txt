@@ -3,7 +3,7 @@ Contributors: arcio, gent3861
 Tags: internal links, seo, internal linking, ai, link building
 Requires at least: 6.0
 Tested up to: 7.0
-Stable tag: 3.2.3
+Stable tag: 3.2.4
 Requires PHP: 8.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -117,6 +117,14 @@ Yes, anytime, from your Arcio account. Your plan stays active through the end of
 
 == Changelog ==
 
+= 3.2.4 =
+* Updated: Semantic embeddings now use Google's gemini-embedding-2 model (768 dimensions). Google shut down the previous model, text-embedding-004.
+* Added: Embeddings stored with an older model are rebuilt automatically in small background batches, with a progress notice for admins. Old embeddings are kept until each one is replaced and are left out of semantic search in the meantime. If the AI service is unavailable, the job pauses and retries later.
+* Added: The plugin now tags each analysis and sends license and plan identifiers with AI requests, so the Arcio service can count analyses per account across all your sites. If the service reports account usage, the plugin shows it and stops new analyses when the account limit is reached.
+* Fixed: Upgrade messages promised a $4.99 plan and unlimited usage. They now match the actual plans: Starter $9.99/month for 100 analyses, Growth 500, Pro 1,000, Scale 5,000.
+* Fixed: A temporary AI service outage was reported as "monthly limit reached". It now says the service is temporarily unavailable.
+* Fixed: The fallback pricing link pointed to a page that does not exist.
+
 = 3.2.3 =
 * Compatibility: Minimum required PHP version is now correctly declared as 8.2 — the plugin's code already required it, but the previous declaration of 7.4 allowed activation on servers where the plugin could not run. WordPress now blocks installation on older PHP instead.
 * Fixed: Loading the plugin on a PHP version older than 8.2 (for example via WP-CLI using a different PHP binary) now shows an admin notice instead of causing a fatal error.
@@ -210,6 +218,9 @@ Yes, anytime, from your Arcio account. Your plan stays active through the end of
 * Removed legacy WP-Cron batch indexing system in favor of synchronous AJAX-based indexing.
 
 == Upgrade Notice ==
+
+= 3.2.4 =
+Required for semantic search: Google retired the old embedding model. After updating, Arcio rebuilds stored embeddings in the background. Also corrects plan and pricing messages.
 
 = 3.1.2 =
 Major change: Arcio now uses a managed AI service. The OpenRouter API key field has been removed — no third-party accounts or API keys are needed. Existing users will be migrated automatically and the new free plan grants 10 analyses per month.

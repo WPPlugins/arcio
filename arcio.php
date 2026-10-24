@@ -3,7 +3,7 @@
  * Plugin Name: Arcio - AI Internal Linking
  * Plugin URI: https://getarcio.com/
  * Description: An advanced internal linking plugin leveraging LLM APIs to analyze content and suggest contextual links.
- * Version: 3.2.3
+ * Version: 3.2.4
  * Requires at least: 6.0
  * Tested up to: 7.0
  * Requires PHP: 8.2
@@ -158,7 +158,7 @@ if ( function_exists( 'arcio_fs' ) ) {
 			);
 			$reasons['long-term'][] = array(
 				'id'                => 'too-expensive',
-				'text'              => 'The Pro plan is too expensive for my needs',
+				'text'              => 'The paid plans are too expensive for my needs',
 				'input_type'        => '',
 				'input_placeholder' => '',
 			);
@@ -190,6 +190,9 @@ if ( function_exists( 'arcio_fs' ) ) {
 				$current_key
 			)
 		);
+
+		// Account-wide usage reported by the relay belongs to the old plan.
+		delete_option( 'arcio_account_usage' );
 	}
 
 	/**
@@ -282,7 +285,7 @@ if ( function_exists( 'arcio_fs' ) ) {
 		define( 'ARCIO_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 	}
 	if ( ! defined( 'ARCIO_VERSION' ) ) {
-		define( 'ARCIO_VERSION', '3.2.3' );
+		define( 'ARCIO_VERSION', '3.2.4' );
 	}
 	define( 'ARCIO_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 	define( 'ARCIO_DB_VERSION', '1.3' );
@@ -368,6 +371,9 @@ if ( function_exists( 'arcio_fs' ) ) {
 		if ( file_exists( ARCIO_PLUGIN_DIR . 'includes/class-arcio-vector-search-api.php' ) ) {
 			require_once ARCIO_PLUGIN_DIR . 'includes/class-arcio-vector-search-api.php';
 		}
+		if ( file_exists( ARCIO_PLUGIN_DIR . 'includes/class-arcio-embedding-migration.php' ) ) {
+			require_once ARCIO_PLUGIN_DIR . 'includes/class-arcio-embedding-migration.php';
+		}
 		require_once ARCIO_PLUGIN_DIR . 'admin/class-arcio-admin.php';
 		require_once ARCIO_PLUGIN_DIR . 'admin/class-arcio-ajax.php';
 		if ( file_exists( ARCIO_PLUGIN_DIR . 'admin/class-arcio-vector-search-admin.php' ) ) {
@@ -416,6 +422,10 @@ if ( function_exists( 'arcio_fs' ) ) {
 		// Vector search — register WP hooks and admin UI (optional feature).
 		if ( class_exists( 'Arcio_Vector_Search' ) ) {
 			Arcio_Vector_Search::register_hooks();
+		}
+		// Re-embed vectors stored with an older embedding model (background).
+		if ( class_exists( 'Arcio_Vector_Search' ) && class_exists( 'Arcio_Embedding_Migration' ) ) {
+			Arcio_Embedding_Migration::register_hooks();
 		}
 		if ( class_exists( 'Arcio_Vector_Search_Admin' ) ) {
 			new Arcio_Vector_Search_Admin();

@@ -42,7 +42,7 @@ class Arcio_Indexer {
 				'arcio_monthly_limit_reached',
 				sprintf(
 					/* translators: %d: monthly analysis limit */
-					__( 'Monthly usage limit of %d runs reached. Upgrade to Arcio Pro for unlimited usage.', 'arcio' ),
+					__( 'Monthly limit of %d analyses reached. Upgrade your plan for more analyses, or wait until the count resets next month.', 'arcio' ),
 					Arcio_Usage::FREE_MONTHLY_LIMIT
 				)
 			);

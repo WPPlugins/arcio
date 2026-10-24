@@ -13,6 +13,7 @@ class ComposerStaticInit53f5897f9fae3c0191682e80167ed010
         'Arcio_Analyzer' => __DIR__ . '/../..' . '/includes/class-arcio-analyzer.php',
         'Arcio_Background' => __DIR__ . '/../..' . '/includes/class-arcio-background.php',
         'Arcio_Deactivator' => __DIR__ . '/../..' . '/includes/class-arcio-deactivator.php',
+        'Arcio_Embedding_Migration' => __DIR__ . '/../..' . '/includes/class-arcio-embedding-migration.php',
         'Arcio_Indexer' => __DIR__ . '/../..' . '/includes/class-arcio-indexer.php',
         'Arcio_Link_Health' => __DIR__ . '/../..' . '/includes/class-arcio-link-health.php',
         'Arcio_Linker' => __DIR__ . '/../..' . '/includes/class-arcio-linker.php',

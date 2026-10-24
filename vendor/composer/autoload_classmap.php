@@ -12,6 +12,7 @@ return array(
     'Arcio_Analyzer' => $baseDir . '/includes/class-arcio-analyzer.php',
     'Arcio_Background' => $baseDir . '/includes/class-arcio-background.php',
     'Arcio_Deactivator' => $baseDir . '/includes/class-arcio-deactivator.php',
+    'Arcio_Embedding_Migration' => $baseDir . '/includes/class-arcio-embedding-migration.php',
     'Arcio_Indexer' => $baseDir . '/includes/class-arcio-indexer.php',
     'Arcio_Link_Health' => $baseDir . '/includes/class-arcio-link-health.php',
     'Arcio_Linker' => $baseDir . '/includes/class-arcio-linker.php',

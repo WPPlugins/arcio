@@ -3,7 +3,7 @@
  * Arcio_Vector_Search — Two-stage semantic search for internal linking candidates.
  *
  * Stage 1 (this class): Generate embeddings for each post using the Gemini
- *   text-embedding-004 model, store them in a custom DB table, and retrieve
+ *   gemini-embedding-2 model (768 dimensions), store them in a custom DB table, and retrieve
  *   the top-N most semantically similar posts via cosine similarity.
  *
  * Stage 2 (caller): Pass the top-N candidates with their excerpts to the
@@ -35,8 +35,16 @@ class Arcio_Vector_Search {
 	/** Custom table base name (without WP prefix). */
 	const TABLE_BASE = 'arcio_embeddings';
 
-	/** Gemini embedding model — 768 dimensions, optimised for semantic retrieval. */
-	const EMBEDDING_MODEL = 'text-embedding-004';
+	/**
+	 * Gemini embedding model the relay uses. Stored rows record the model that
+	 * produced them; rows from any other model are re-embedded in the
+	 * background by Arcio_Embedding_Migration and skipped by search until then.
+	 * Must match the relay's EMBED_MODEL.
+	 */
+	const EMBEDDING_MODEL = 'gemini-embedding-2';
+
+	/** Vector size requested from the relay (same size as the old model). */
+	const EMBEDDING_DIMENSIONS = 768;
 
 	/** Transient key prefix for cached per-post embeddings. */
 	const TRANSIENT_PREFIX = 'arcio_emb_';
@@ -293,13 +301,13 @@ class Arcio_Vector_Search {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$existing = $wpdb->get_row(
 			$wpdb->prepare(
-				"SELECT id, checksum FROM `{$table}` WHERE post_id = %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+				"SELECT id, checksum, model FROM `{$table}` WHERE post_id = %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 				$post_id
 			)
 		);
 
-		if ( $existing && $existing->checksum === $checksum ) {
-			// Content unchanged — embedding is still valid.
+		if ( $existing && $existing->checksum === $checksum && self::EMBEDDING_MODEL === $existing->model ) {
+			// Content and model unchanged, so the embedding is still valid.
 			return true;
 		}
 
@@ -308,6 +316,20 @@ class Arcio_Vector_Search {
 
 		if ( is_wp_error( $embedding ) ) {
 			return $embedding;
+		}
+
+		// Never mix vector sizes in one index (cosine similarity would
+		// silently compare partial vectors).
+		if ( count( $embedding ) !== self::EMBEDDING_DIMENSIONS ) {
+			return new \WP_Error(
+				'embedding_dimension_mismatch',
+				sprintf(
+					/* translators: 1: received size, 2: expected size */
+					__( 'The Arcio service returned an embedding of size %1$d; expected %2$d. The relay may need an update.', 'arcio' ),
+					count( $embedding ),
+					self::EMBEDDING_DIMENSIONS
+				)
+			);
 		}
 
 		$embedding_json = wp_json_encode( $embedding );
@@ -388,7 +410,7 @@ class Arcio_Vector_Search {
 
 		// Guard against loading too many embeddings into memory.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$total = (int) $wpdb->get_var( "SELECT COUNT(*) FROM `{$table}`" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$total = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM `{$table}` WHERE model = %s", self::EMBEDDING_MODEL ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 
 		if ( $total > ARCIO_VECTOR_MAX_IN_MEMORY ) {
 			return new \WP_Error(
@@ -409,12 +431,14 @@ class Arcio_Vector_Search {
 			return $query_embedding;
 		}
 
-		// Load all other embeddings (excluding the query post itself).
+		// Load all other embeddings made by the current model (vectors from
+		// different models are not comparable).
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$rows = $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT post_id, embedding FROM `{$table}` WHERE post_id != %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-				$post_id
+				"SELECT post_id, embedding FROM `{$table}` WHERE post_id != %d AND model = %s", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+				$post_id,
+				self::EMBEDDING_MODEL
 			)
 		);
 
@@ -484,8 +508,9 @@ class Arcio_Vector_Search {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$row = $wpdb->get_row(
 			$wpdb->prepare(
-				"SELECT embedding FROM `{$table}` WHERE post_id = %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-				$post_id
+				"SELECT embedding FROM `{$table}` WHERE post_id = %d AND model = %s", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+				$post_id,
+				self::EMBEDDING_MODEL
 			)
 		);
 
@@ -600,7 +625,9 @@ class Arcio_Vector_Search {
 	 * @return array {
 	 *   @type int total_posts  Total published posts + pages.
 	 *   @type int indexed      Posts with a stored embedding.
-	 *   @type int stale        Posts whose content has changed since embedding.
+	 *   @type int stale        Posts whose content has changed since embedding,
+	 *                          or whose embedding came from an older model.
+	 *   @type int outdated     Embeddings from an older model (subset of stale).
 	 *   @type int missing      Published posts with no embedding at all.
 	 * }
 	 */
@@ -630,11 +657,19 @@ class Arcio_Vector_Search {
 
 		// Detect stale embeddings by comparing checksums.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$stored_rows = $wpdb->get_results( "SELECT post_id, checksum FROM `{$table}`" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$stored_rows = $wpdb->get_results( "SELECT post_id, checksum, model FROM `{$table}`" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 
-		$stale = 0;
+		$stale    = 0;
+		$outdated = 0;
 
 		foreach ( $stored_rows as $row ) {
+			// Made by an older model: needs re-embedding regardless of content.
+			if ( self::EMBEDDING_MODEL !== $row->model ) {
+				$outdated++;
+				$stale++;
+				continue;
+			}
+
 			$post = get_post( (int) $row->post_id );
 
 			if ( ! $post ) {
@@ -657,6 +692,7 @@ class Arcio_Vector_Search {
 			'total_posts' => $total,
 			'indexed'     => $indexed,
 			'stale'       => $stale,
+			'outdated'    => $outdated,
 			'missing'     => max( 0, $total - $indexed ),
 		];
 

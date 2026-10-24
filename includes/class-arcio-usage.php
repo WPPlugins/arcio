@@ -5,6 +5,12 @@
  * Free plan:    up to FREE_MONTHLY_LIMIT analyses per calendar month.
  * Paid plans:   per-plan monthly caps driven by the Freemius plan slug.
  *               Starter = 100, Growth = 500, Pro = 1 000, Scale = 5 000.
+ *
+ * The counter here is per site. Plans are sold as a pool shared across all
+ * sites on a license, which only the relay can enforce. When the relay
+ * reports account-wide usage (see Arcio_Relay_Client::capture_usage_headers)
+ * that figure is shown and also blocks new analyses once it hits the limit.
+ * With older relays nothing changes: the per-site counter is used alone.
  */
 defined( 'ABSPATH' ) || exit;
 
@@ -81,6 +87,45 @@ class Arcio_Usage {
 		return max( self::PLAN_LIMITS );
 	}
 
+	/**
+	 * Account-wide usage last reported by the relay, if fresh.
+	 *
+	 * @param int $max_age Maximum age of the report in seconds.
+	 * @return array{used:int,limit:int,scope:string,reset:string}|null
+	 */
+	public static function get_account_usage( int $max_age = DAY_IN_SECONDS ): ?array {
+		$data = get_option( Arcio_Relay_Client::ACCOUNT_USAGE_OPTION );
+		if ( ! is_array( $data ) || ! isset( $data['used'], $data['limit'], $data['month'], $data['updated_at'] ) ) {
+			return null;
+		}
+		// Only trust figures from this month and within $max_age.
+		if ( gmdate( 'Y_m' ) !== $data['month'] || ( time() - (int) $data['updated_at'] ) > $max_age ) {
+			return null;
+		}
+		if ( (int) $data['limit'] <= 0 ) {
+			return null;
+		}
+		return [
+			'used'  => (int) $data['used'],
+			'limit' => (int) $data['limit'],
+			'scope' => (string) ( $data['scope'] ?? 'install' ),
+			'reset' => (string) ( $data['reset'] ?? '' ),
+		];
+	}
+
+	/**
+	 * Whether the relay told us, within the last hour, that the shared
+	 * account pool is used up. The short window means a stale report cannot
+	 * block a site for long (for example after an upgrade on another site);
+	 * the relay stays the final judge either way.
+	 *
+	 * @return bool
+	 */
+	public static function account_limit_reached(): bool {
+		$account = self::get_account_usage( HOUR_IN_SECONDS );
+		return null !== $account && $account['used'] >= $account['limit'];
+	}
+
 	// -------------------------------------------------------------------------
 	// Public API
 	// -------------------------------------------------------------------------
@@ -109,7 +154,7 @@ class Arcio_Usage {
 	 * @return bool
 	 */
 	public static function can_analyze(): bool {
-		return self::get_monthly_count() < self::get_plan_limit();
+		return self::get_monthly_count() < self::get_plan_limit() && ! self::account_limit_reached();
 	}
 
 	/**
@@ -122,6 +167,10 @@ class Arcio_Usage {
 		global $wpdb;
 		$key   = self::get_month_key();
 		$limit = self::get_plan_limit();
+
+		if ( self::account_limit_reached() ) {
+			return false;
+		}
 
 		if ( get_option( $key ) === false ) {
 			// Ensures the row exists for the atomic query to target.
@@ -140,6 +189,8 @@ class Arcio_Usage {
 
 		if ( $updated ) {
 			wp_cache_delete( $key, 'options' );
+			// Tag the relay calls of this analysis so the relay can count it once.
+			Arcio_Relay_Client::begin_billing_unit( 'analysis' );
 			return true;
 		}
 
@@ -162,6 +213,7 @@ class Arcio_Usage {
 		);
 
 		wp_cache_delete( $key, 'options' );
+		Arcio_Relay_Client::end_billing_unit();
 	}
 
 	/**
@@ -170,8 +222,8 @@ class Arcio_Usage {
 	 *
 	 * @return array {
 	 *     @type bool   is_premium     Whether the site is on a paid plan.
-	 *     @type int    limit          Monthly limit (FREE_MONTHLY_LIMIT or PHP_INT_MAX).
-	 *     @type int    used           Analyses run this month.
+	 *     @type int    limit          Monthly limit for the plan.
+	 *     @type int    used           Analyses run this month (account-wide when the relay reports it).
 	 *     @type int    remaining      Analyses left this month.
 	 *     @type bool   limit_reached  Whether the monthly cap has been hit.
 	 *     @type string upgrade_url    Freemius upgrade URL (empty for premium).
@@ -179,18 +231,28 @@ class Arcio_Usage {
 	 */
 	public static function get_quota_summary(): array {
 		$is_premium = self::is_premium();
+		$limit      = self::get_plan_limit();
 		$used       = self::get_monthly_count();
-		$remaining  = self::get_remaining();
+		$scope      = 'site';
+		$account    = self::get_account_usage();
+
+		if ( null !== $account ) {
+			// Prefer the relay's account-wide figures when available.
+			$limit = $account['limit'];
+			$used  = max( $used, $account['used'] );
+			$scope = ( 'license' === $account['scope'] ) ? 'account' : 'site';
+		}
 
 		return [
 			'is_premium'    => $is_premium,
-			'limit'         => self::get_plan_limit(),
+			'limit'         => $limit,
 			'used'          => $used,
-			'remaining'     => $remaining,
-			'limit_reached' => $used >= self::get_plan_limit(),
+			'remaining'     => max( 0, $limit - $used ),
+			'limit_reached' => $used >= $limit,
+			'scope'         => $scope,
 			'upgrade_url'   => ( ! $is_premium && function_exists( 'arcio_fs' ) )
 				? arcio_fs()->get_upgrade_url()
-				: 'https://getarcio.com/pricing/',
+				: 'https://getarcio.com/#pricing',
 		];
 	}
 }

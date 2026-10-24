@@ -126,7 +126,7 @@ $quota = Arcio_Usage::get_quota_summary();
 			</div>
 			<?php if ( ! empty( $quota['upgrade_url'] ) ) : ?>
 			<a href="<?php echo esc_url( $quota['upgrade_url'] ); ?>" class="button button-primary" style="white-space:nowrap;">
-				<?php esc_html_e( 'Upgrade to Pro', 'arcio' ); ?>
+				<?php esc_html_e( 'Upgrade plan', 'arcio' ); ?>
 			</a>
 			<?php endif; ?>
 		</div>

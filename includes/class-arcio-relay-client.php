@@ -8,8 +8,8 @@
  *
  * The relay server:
  *   - Validates Freemius license on each request (server-side quota guard)
- *   - Calls Gemini 2.5 Flash Lite for chat completions
- *   - Calls Gemini text-embedding-004 for vector embeddings
+ *   - Calls a Gemini Flash-Lite model for chat completions
+ *   - Calls Gemini gemini-embedding-2 (768 dimensions) for vector embeddings
  *   - Returns OpenRouter-compatible response shapes so all downstream
  *     parsing code in Arcio_Analyzer and Arcio_Indexer works unchanged
  *
@@ -39,6 +39,21 @@ class Arcio_Relay_Client {
 
 	/** Transient key for the relay connection status (10-minute cache). */
 	const STATUS_TRANSIENT = 'arcio_relay_status';
+
+	/**
+	 * Option holding the latest account-wide usage reported by the relay
+	 * (X-Arcio-Usage-* response headers). Absent until the relay sends them.
+	 */
+	const ACCOUNT_USAGE_OPTION = 'arcio_account_usage';
+
+	/**
+	 * Billing unit for the current PHP request. One unit = one analysis
+	 * (one claimed quota credit). Every chat call made while a unit is open
+	 * carries its id, so the relay can count analyses instead of raw calls.
+	 *
+	 * @var array{id:string,purpose:string}|null
+	 */
+	private static ?array $billing_unit = null;
 
 	// -------------------------------------------------------------------------
 	// Singleton
@@ -73,6 +88,106 @@ class Arcio_Relay_Client {
 	 */
 	public function get_api_key(): string {
 		return 'managed';
+	}
+
+	// -------------------------------------------------------------------------
+	// Billing units (one per analysis)
+	// -------------------------------------------------------------------------
+
+	/**
+	 * Open a billing unit. Called by Arcio_Usage::claim_quota() after a
+	 * credit is claimed locally.
+	 *
+	 * @param string $purpose Short label, e.g. 'analysis'.
+	 * @return string The unit id.
+	 */
+	public static function begin_billing_unit( string $purpose = 'analysis' ): string {
+		self::$billing_unit = [
+			'id'      => wp_generate_uuid4(),
+			'purpose' => sanitize_key( $purpose ),
+		];
+		return self::$billing_unit['id'];
+	}
+
+	/**
+	 * Close the current billing unit (e.g. after a refund).
+	 *
+	 * @return void
+	 */
+	public static function end_billing_unit(): void {
+		self::$billing_unit = null;
+	}
+
+	/**
+	 * License and plan identifiers sent to the relay as hints.
+	 *
+	 * The relay must not trust these: it verifies the install signature and
+	 * looks up the license and plan from Freemius itself. They are sent so
+	 * the relay can log mismatches and so older relays can ignore them.
+	 *
+	 * @return array
+	 */
+	private function get_license_hints(): array {
+		$hints = [
+			'license_id' => '',
+			'plan_id'    => '',
+			'plan_name'  => '',
+		];
+		if ( ! function_exists( 'arcio_fs' ) ) {
+			return $hints;
+		}
+		$fs = arcio_fs();
+		if ( method_exists( $fs, '_get_license' ) ) {
+			$license = $fs->_get_license();
+			if ( is_object( $license ) && ! empty( $license->id ) ) {
+				$hints['license_id'] = (string) $license->id;
+			}
+		}
+		if ( method_exists( $fs, 'get_plan' ) ) {
+			$plan = $fs->get_plan();
+			if ( is_object( $plan ) ) {
+				$hints['plan_id']   = ! empty( $plan->id ) ? (string) $plan->id : '';
+				$hints['plan_name'] = ! empty( $plan->name ) ? sanitize_key( $plan->name ) : '';
+			}
+		}
+		return $hints;
+	}
+
+	/**
+	 * Store account-wide usage if the relay reported it.
+	 *
+	 * Expected headers (all optional; ignored when absent):
+	 *   X-Arcio-Usage-Used   analyses used this period across the license
+	 *   X-Arcio-Usage-Limit  analyses allowed this period for the plan
+	 *   X-Arcio-Usage-Scope  'license' (shared across sites) or 'install'
+	 *   X-Arcio-Usage-Reset  ISO 8601 date the counter resets (optional)
+	 *
+	 * @param array|\WP_Error $response wp_remote_post result.
+	 * @return void
+	 */
+	private function capture_usage_headers( $response ): void {
+		if ( is_wp_error( $response ) ) {
+			return;
+		}
+		$used  = wp_remote_retrieve_header( $response, 'x-arcio-usage-used' );
+		$limit = wp_remote_retrieve_header( $response, 'x-arcio-usage-limit' );
+		if ( '' === $used || '' === $limit || ! is_numeric( $used ) || ! is_numeric( $limit ) ) {
+			return;
+		}
+		$scope = sanitize_key( (string) wp_remote_retrieve_header( $response, 'x-arcio-usage-scope' ) );
+		$reset = sanitize_text_field( (string) wp_remote_retrieve_header( $response, 'x-arcio-usage-reset' ) );
+		update_option(
+			self::ACCOUNT_USAGE_OPTION,
+			[
+				'used'       => max( 0, (int) $used ),
+				'limit'      => max( 0, (int) $limit ),
+				'scope'      => $scope ? $scope : 'install',
+				'reset'      => $reset,
+				'month'      => gmdate( 'Y_m' ),
+				'updated_at' => time(),
+			],
+			false
+		);
 	}
 
 	// -------------------------------------------------------------------------
@@ -148,7 +263,7 @@ class Arcio_Relay_Client {
 	 *   $response['choices'][0]['message']['content']
 	 *
 	 * @param array  $messages   Array of ['role' => 'system'|'user', 'content' => '...'].
-	 * @param string $model      Ignored — relay always uses Gemini 2.5 Flash Lite.
+	 * @param string $model      Ignored. The relay picks the Gemini model.
 	 * @param int    $max_tokens Maximum tokens in the completion.
 	 * @return array|WP_Error OpenRouter-shaped response array, or WP_Error on failure.
 	 */
@@ -157,6 +272,13 @@ class Arcio_Relay_Client {
 			'messages'   => $messages,
 			'max_tokens' => $max_tokens,
 			'install_id' => $this->get_install_id(),
+			// Newer relays count analyses by billing unit and by license.
+			// Older relays ignore these fields.
+			'billing'    => [
+				'unit_id' => self::$billing_unit['id'] ?? '',
+				'purpose' => self::$billing_unit['purpose'] ?? 'uncharged',
+			],
+			'license'    => $this->get_license_hints(),
 		];
 
 		$json_payload = wp_json_encode( $payload );
@@ -190,6 +312,8 @@ class Arcio_Relay_Client {
 			break;
 		}
 
+		$this->capture_usage_headers( $response );
+
 		return $this->parse_relay_response( $response, 'chat' );
 	}
 
@@ -202,11 +326,16 @@ class Arcio_Relay_Client {
 	 *
 	 * @param string $text Plain text to embed (≤ ~2,000 words recommended).
 	 * @return float[]|WP_Error 768-element float array, or WP_Error on failure.
+	 *                          Error code 'relay_rate_limited' on HTTP 429.
 	 */
 	public function get_embedding( string $text ): array|\WP_Error {
 		$payload = [
 			'text'       => $text,
 			'install_id' => $this->get_install_id(),
+			// Hints for the relay; it decides the model and size.
+			'model'      => class_exists( 'Arcio_Vector_Search' ) ? Arcio_Vector_Search::EMBEDDING_MODEL : '',
+			'dimensions' => class_exists( 'Arcio_Vector_Search' ) ? Arcio_Vector_Search::EMBEDDING_DIMENSIONS : 768,
+			'license'    => $this->get_license_hints(),
 		];
 
 		$json_payload = wp_json_encode( $payload );
@@ -240,6 +369,8 @@ class Arcio_Relay_Client {
 			break;
 		}
 
+		$this->capture_usage_headers( $response );
+
 		if ( is_wp_error( $response ) ) {
 			return $response;
 		}
@@ -247,6 +378,10 @@ class Arcio_Relay_Client {
 		$code = wp_remote_retrieve_response_code( $response );
 		$body = wp_remote_retrieve_body( $response );
 		$data = json_decode( $body, true );
+
+		if ( 429 === (int) $code ) {
+			return new \WP_Error( 'relay_rate_limited', __( 'The Arcio service is rate limiting requests. Please try again later.', 'arcio' ) );
+		}
 
 		if ( 200 !== (int) $code ) {
 			// Sanitize the relay-supplied message at ingestion — it flows into
@@ -294,6 +429,15 @@ class Arcio_Relay_Client {
 		$code = wp_remote_retrieve_response_code( $response );
 		$body = wp_remote_retrieve_body( $response );
 		$data = json_decode( $body, true );
+
+		// The relay also uses 429 when Google is unreachable (code 'upstream').
+		// That is not a quota problem, so do not tell the user to upgrade.
+		if ( 429 === (int) $code && is_array( $data ) && isset( $data['code'] ) && 'upstream' === $data['code'] ) {
+			return new \WP_Error(
+				'relay_upstream_unavailable',
+				__( 'The Arcio AI service is temporarily unavailable. Please try again in a few minutes.', 'arcio' )
+			);
+		}
 
 		if ( 429 === (int) $code ) {
 			return new \WP_Error(

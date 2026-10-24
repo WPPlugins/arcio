@@ -152,7 +152,7 @@ class Arcio_Ajax {
 				wp_send_json_error( [
 					'message'       => sprintf(
 						/* translators: %d: monthly limit */
-						__( 'Monthly usage limit of %d runs reached. Upgrade to Arcio Pro for unlimited usage.', 'arcio' ),
+						__( 'Monthly limit of %d analyses reached. Upgrade your plan for more analyses, or wait until the count resets next month.', 'arcio' ),
 						Arcio_Usage::FREE_MONTHLY_LIMIT
 					),
 					'limit_reached' => true,
@@ -528,7 +528,7 @@ class Arcio_Ajax {
 				wp_send_json_error( [
 					'message'       => sprintf(
 						/* translators: %d: monthly limit */
-						__( 'Monthly usage limit of %d runs reached. Upgrade to Arcio Pro for unlimited usage.', 'arcio' ),
+						__( 'Monthly limit of %d analyses reached. Upgrade your plan for more analyses, or wait until the count resets next month.', 'arcio' ),
 						Arcio_Usage::FREE_MONTHLY_LIMIT
 					),
 					'limit_reached' => true,
