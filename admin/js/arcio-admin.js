@@ -152,14 +152,14 @@
     // -------------------------------------------------------------------------
     // 1. Tab switching
     // -------------------------------------------------------------------------
-    $(document).on('click', '.nav-tab', function (e) {
+    $(document).on('click', '.arcio-settings .nav-tab', function (e) {
         e.preventDefault();
 
         var $tab    = $(this);
         var target  = $tab.data('tab');
 
         // Update active tab link.
-        $('.nav-tab').removeClass('nav-tab-active');
+        $('.arcio-settings .nav-tab').removeClass('nav-tab-active');
         $tab.addClass('nav-tab-active');
 
         // Show matching content pane, hide others.
@@ -177,14 +177,14 @@
         var hash = window.location.hash;
         if (hash && hash.indexOf('#tab-') === 0) {
             var tabName = hash.replace('#tab-', '');
-            var $target = $('.nav-tab[data-tab="' + tabName + '"]');
+            var $target = $('.arcio-settings .nav-tab').filter(function () { return this.dataset.tab === tabName; });
             if ($target.length) {
                 $target.trigger('click');
                 return;
             }
         }
         // Default: show first tab.
-        var $first = $('.nav-tab').first();
+        var $first = $('.arcio-settings .nav-tab').first();
         if ($first.length) {
             $first.trigger('click');
         }
@@ -644,11 +644,6 @@
 
         if (postCount === 0) {
             // Fallback: no data attribute, just confirm auto-insert if needed.
-            if (arcioData.autoInsert === '1') {
-                if (!window.confirm(arcioData.strings.confirm_auto)) {
-                    return;
-                }
-            }
             startAnalysis('');
             return;
         }
@@ -657,11 +652,6 @@
             title:        arcioData.strings.analyze_unanalyzed,
             postCount:    postCount,
             onConfirm: function () {
-                if (arcioData.autoInsert === '1') {
-                    if (!window.confirm(arcioData.strings.confirm_auto)) {
-                        return;
-                    }
-                }
                 startAnalysis('');
             }
         });
@@ -677,11 +667,6 @@
         var postCount  = parseInt($dashboard.data('total-posts'), 10) || 0;
 
         if (postCount === 0) {
-            if (arcioData.autoInsert === '1') {
-                if (!window.confirm(arcioData.strings.confirm_auto)) {
-                    return;
-                }
-            }
             startAnalysis('all');
             return;
         }
@@ -690,11 +675,6 @@
             title:        arcioData.strings.reanalyze_all,
             postCount:    postCount,
             onConfirm: function () {
-                if (arcioData.autoInsert === '1') {
-                    if (!window.confirm(arcioData.strings.confirm_auto)) {
-                        return;
-                    }
-                }
                 startAnalysis('all');
             }
         });
@@ -738,7 +718,7 @@
         };
         var label = statusLabels[status] || (status.charAt(0).toUpperCase() + status.slice(1));
         return $('<span>')
-            .addClass('arcio-status-' + escapeHtml(status))
+            .addClass('arcio-status-badge arcio-status-' + escapeHtml(status))
             .text(label)[0].outerHTML;
     }
 
@@ -754,7 +734,7 @@
         var s = arcioData.strings;
 
         function makeBtn(actionClass, actionName, label) {
-            return $('<button>')
+            return $('<button type="button">')
                 .addClass('button button-small arcio-suggestion-action ' + actionClass)
                 .attr('data-id', suggestionId)
                 .attr('data-action', actionName)
@@ -767,7 +747,7 @@
         }
 
         if (status === 'approved') {
-            $container.append(makeBtn('apply', 'apply', s.apply), ' ',
+            $container.append(makeBtn('button-primary apply', 'apply', s.apply), ' ',
                               makeBtn('reject', 'reject', s.reject), ' ');
         }
 
@@ -775,8 +755,10 @@
             $container.append(makeBtn('revert', 'revert', s.revert), ' ');
         }
 
-        // Delete is always available.
-        $container.append(makeBtn('delete', 'delete', s.delete));
+        if (status === 'rejected') {
+            $container.append(makeBtn('approve', 'approve', s.approve), ' ',
+                              makeBtn('delete', 'delete', s.delete));
+        }
 
         return $container.html();
     }
@@ -784,136 +766,143 @@
     // -------------------------------------------------------------------------
     // 11. Suggestion action buttons
     // -------------------------------------------------------------------------
+    function confirmReview(action) {
+        var message = {
+            approve: arcioData.autoInsert === '1' ? arcioData.strings.confirm_auto : '',
+            apply: arcioData.strings.confirm_apply,
+            delete: arcioData.strings.confirm_delete,
+            revert: arcioData.strings.confirm_revert
+        }[action];
+        return !message || window.confirm(message);
+    }
+
+    function updateReviewRow($row, item) {
+        if (!item.status || !$row.length) { return; }
+        var badge = $row.find('.arcio-status-badge');
+        var previous = (badge.attr('class') || '').match(/arcio-status-(pending|approved|applied|rejected)\b/);
+        if (previous && previous[1] !== item.status) {
+            $('[data-review-filter]').each(function () {
+                var status = this.dataset.reviewFilter;
+                var delta = Number(status === item.status) - Number(status === previous[1]);
+                if (status === 'all' && item.status === 'deleted') { delta = -1; }
+                if (delta) {
+                    var total = Math.max(0, Number(this.dataset.count) + delta);
+                    this.dataset.count = total;
+                    $(this).find('.count').text('(' + total.toLocaleString() + ')');
+                }
+            });
+        }
+        if (item.status === 'deleted') {
+            $row.remove();
+            return;
+        }
+        badge.replaceWith(buildStatusBadge(item.status));
+        $row.find('.arcio-suggestion-actions').html(buildActionButtons(item.status, item.id));
+        $row.find('input[name="suggestion_ids[]"]').prop('checked', false);
+    }
+
+    function failureMessage(response) {
+        return (response && response.data && response.data.message) || arcioData.strings.error;
+    }
+
     $(document).on('click', '.arcio-suggestion-action', function (e) {
         e.preventDefault();
 
-        var $btn         = $(this);
+        var $btn = $(this);
+        var $row = $btn.closest('tr');
         var suggestionId = $btn.data('id');
-        var action       = $btn.data('action');
-
-        // Require confirmation for destructive / side-effect actions.
-        if (action === 'apply') {
-            if (!window.confirm(arcioData.strings.confirm_apply)) {
-                return;
-            }
-        } else if (action === 'revert') {
-            if (!window.confirm(arcioData.strings.confirm_revert)) {
-                return;
-            }
+        var action = $btn.data('action');
+        if ($btn.prop('disabled') || !confirmReview(action)) {
+            return;
         }
-
-        var ajaxAction = (action === 'revert')
-            ? 'arcio_revert_suggestion'
-            : 'arcio_update_suggestion';
-
-        $btn.prop('disabled', true);
-
+        var $controls = $row.find('.arcio-suggestion-action').prop('disabled', true);
         $.ajax({
-            url:    arcioData.ajaxUrl,
+            url: arcioData.ajaxUrl,
             method: 'POST',
             data: {
-                action:        ajaxAction,
-                nonce:         arcioData.nonces.suggestions,
+                action: action === 'revert' ? 'arcio_revert_suggestion' : 'arcio_update_suggestion',
+                nonce: arcioData.nonces.suggestions,
                 suggestion_id: suggestionId,
-                action_type:   action
+                action_type: action,
+                apply_on_approval: action === 'approve' && arcioData.autoInsert === '1' ? 1 : 0
             }
-        })
-        .done(function (response) {
+        }).done(function (response) {
             if (response && response.success) {
-                var $row = $btn.closest('tr');
-
-                if (action === 'delete') {
-                    $row.fadeOut(300, function () { $(this).remove(); });
-                    showNotice(arcioData.strings.deleted, 'success');
-                } else {
-                    // Determine new status for display.
-                    var newStatus;
-                    if (action === 'approve')  { newStatus = 'approved'; }
-                    else if (action === 'reject') { newStatus = 'rejected'; }
-                    else if (action === 'apply')  { newStatus = 'applied'; }
-                    else if (action === 'revert') { newStatus = 'approved'; }
-                    else { newStatus = action; }
-
-                    // Update status badge.
-                    $row.find('[class^="arcio-status-"]').replaceWith(buildStatusBadge(newStatus));
-
-                    // Update action buttons.
-                    $row.find('.arcio-suggestion-actions').html(
-                        buildActionButtons(newStatus, suggestionId)
-                    );
-
-                    showNotice(arcioData.strings.updated, 'success');
+                var result = response.data;
+                if (action === 'revert') { result.status = 'approved'; }
+                updateReviewRow($row, result);
+                var message = result.status === 'deleted' ? arcioData.strings.deleted : arcioData.strings.updated;
+                if (result.status === 'applied') {
+                    message = arcioData.strings.applied_posts + ' #' + result.post_id;
                 }
+                showNotice(message, 'success');
             } else {
-                var msg = (response && response.data && response.data.message)
-                    ? response.data.message
-                    : arcioData.strings.error;
-                showNotice(msg, 'error');
-                $btn.prop('disabled', false);
+                if (response && response.data && response.data.status) {
+                    updateReviewRow($row, response.data);
+                }
+                showNotice(failureMessage(response), 'error');
             }
-        })
-        .fail(function () {
-            showNotice(arcioData.strings.error, 'error');
-            $btn.prop('disabled', false);
+        }).fail(function (xhr) {
+            showNotice(failureMessage(xhr.responseJSON), 'error');
+        }).always(function () {
+            $controls.prop('disabled', false);
         });
     });
 
-    // -------------------------------------------------------------------------
-    // 12. Bulk actions
-    // -------------------------------------------------------------------------
-    $(document).on('submit', '#bulk-action-form, .arcio-bulk-form', function (e) {
-        var $form      = $(this);
-        var actionTop  = $form.find('#bulk-action-selector-top').val()    || '';
-        var actionBot  = $form.find('#bulk-action-selector-bottom').val() || '';
-        var bulkAction = actionTop !== '-1' && actionTop !== '' ? actionTop : actionBot;
-
-        // If no valid bulk action selected, let the form submit normally.
-        if (!bulkAction || bulkAction === '-1') {
-            return true;
-        }
-
+    $(document).on('submit', '#arcio-suggestions-form, #bulk-action-form, .arcio-bulk-form', function (e) {
+        var $form = $(this);
+        var top = $form.find('#bulk-action-selector-top').val();
+        var bottom = $form.find('#bulk-action-selector-bottom').val();
+        var submitter = e.originalEvent && e.originalEvent.submitter;
+        // Keep the WordPress search form and filter navigation intact.
+        if (submitter && submitter.id === 'search-submit') { return true; }
+        var action = submitter && submitter.id === 'doaction2' ? bottom : (top && top !== '-1' ? top : bottom);
+        if (!action || action === '-1') { return true; }
         e.preventDefault();
-
-        // Collect checked suggestion IDs.
-        var ids = [];
-        $form.find('input[name="suggestion_ids[]"]:checked, ' +
-                   'input[name="suggestion_id"]:checked').each(function () {
-            ids.push($(this).val());
-        });
-
-        if (ids.length === 0) {
+        var ids = $form.find('input[name="suggestion_ids[]"]:checked').map(function () { return this.value; }).get();
+        if (!ids.length) {
             showNotice(arcioData.strings.select_one, 'error');
             return;
         }
-
-        if (bulkAction === 'apply') {
-            if (!window.confirm(arcioData.strings.confirm_apply)) {
-                return;
-            }
-        }
-
+        if ($form.data('busy') || !confirmReview(action)) { return; }
+        $form.data('busy', true);
+        var $controls = $form.find('.arcio-suggestion-action, #doaction, #doaction2').prop('disabled', true);
         $.ajax({
-            url:    arcioData.ajaxUrl,
+            url: arcioData.ajaxUrl,
             method: 'POST',
             data: {
-                action:         'arcio_bulk_action',
-                nonce:          arcioData.nonces.suggestions,
+                action: 'arcio_bulk_action',
+                nonce: arcioData.nonces.suggestions,
                 suggestion_ids: ids,
-                action_type:    bulkAction
+                action_type: action,
+                apply_on_approval: action === 'approve' && arcioData.autoInsert === '1' ? 1 : 0
             }
-        })
-        .done(function (response) {
-            if (response && response.success) {
-                window.location.reload();
-            } else {
-                var msg = (response && response.data && response.data.message)
-                    ? response.data.message
-                    : arcioData.strings.error;
-                showNotice(msg, 'error');
+        }).done(function (response) {
+            if (!response || !response.success) {
+                showNotice(failureMessage(response), 'error');
+                return;
             }
-        })
-        .fail(function () {
-            showNotice(arcioData.strings.error, 'error');
+            var data = response.data;
+            var applied = [];
+            var messages = [
+                arcioData.strings.bulk_updated + ' ' + data.processed,
+                arcioData.strings.bulk_failed + ' ' + data.failed
+            ];
+            data.results.concat(data.errors).forEach(function (item) {
+                var $row = $form.find('input[name="suggestion_ids[]"][value="' + Number(item.id) + '"]').closest('tr');
+                updateReviewRow($row, item);
+                if (item.status === 'applied') { applied.push('#' + item.post_id); }
+                if (item.message) { messages.push('#' + item.id + ' — ' + item.message); }
+            });
+            if (applied.length) { messages.push(arcioData.strings.applied_posts + ' ' + applied.join(', ')); }
+            showNotice(messages.join(' · '), data.failed ? 'error' : 'success');
+            $form.find('#cb-select-all-1, #cb-select-all-2').prop('checked', false);
+            $form.find('#bulk-action-selector-top, #bulk-action-selector-bottom').val('-1');
+        }).fail(function (xhr) {
+            showNotice(failureMessage(xhr.responseJSON), 'error');
+        }).always(function () {
+            $form.data('busy', false);
+            $controls.prop('disabled', false);
         });
     });
 
@@ -926,11 +915,6 @@
     // -------------------------------------------------------------------------
     $(document).on('click', '#analyze-unanalyzed-bg', function (e) {
         e.preventDefault();
-        if (arcioData.autoInsert === '1') {
-            if (!window.confirm(arcioData.strings.confirm_auto)) {
-                return;
-            }
-        }
         startBackgroundAnalysis('');
     });
 
@@ -939,11 +923,6 @@
     // -------------------------------------------------------------------------
     $(document).on('click', '#analyze-all-bg', function (e) {
         e.preventDefault();
-        if (arcioData.autoInsert === '1') {
-            if (!window.confirm(arcioData.strings.confirm_auto)) {
-                return;
-            }
-        }
         startBackgroundAnalysis('all');
     });
 

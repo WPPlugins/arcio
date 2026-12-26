@@ -12,16 +12,21 @@ global $wpdb;
 
 $quota            = Arcio_Usage::get_quota_summary();
 
-// Load all published posts of the configured types with their pipeline status.
-$post_types     = arcio_get_post_types();
-
-$all_posts = get_posts( [
+// Keep batches bounded. Older posts remain reachable on subsequent pages.
+$post_types = arcio_get_post_types();
+// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only pagination.
+$list_page = max( 1, absint( $_GET['arcio_batch'] ?? 1 ) );
+$list      = new WP_Query( [
 	'post_status'    => 'publish',
+	'has_password'   => false,
 	'post_type'      => $post_types,
 	'posts_per_page' => 200,
-	'orderby'        => 'modified',
-	'order'          => 'DESC',
+	'orderby'        => [ 'modified' => 'DESC', 'ID' => 'DESC' ],
+	'paged'          => $list_page,
+	'ignore_sticky_posts' => true,
 ] );
+
+$all_posts = array_values( array_filter( $post_types ? $list->posts : [], static fn( $post ) => current_user_can( 'edit_post', $post->ID ) ) );
 
 // Bulk-fetch index entries.
 $index_table = $wpdb->prefix . 'arcio_post_index';
@@ -77,65 +82,60 @@ $needs_processing_count = count( array_filter( $posts_data, fn( $p ) => $p['stat
 ?>
 <div class="wrap arcio-process-page">
 	<h1 class="wp-heading-inline"><?php esc_html_e( 'Process Posts', 'arcio' ); ?></h1>
+	<?php Arcio_Admin::connection_notice(); ?>
 	<hr class="wp-header-end">
 
-	<!-- Free-tier banner -->
-	<?php if ( ! $quota['is_premium'] ) : ?>
+	<p class="arcio-intro"><?php esc_html_e( 'Start with two related published posts. Arcio prepares their summaries for free, then uses one credit per completed analysis. Analysis never changes your posts.', 'arcio' ); ?></p>
 	<div class="arcio-process-quota-bar" id="arcio-quota-bar">
-		<?php if ( $quota['limit_reached'] ) : ?>
-			<span class="arcio-quota-count arcio-quota-maxed">
-				<?php esc_html_e( 'Monthly limit reached', 'arcio' ); ?>
-				&mdash;
-				<?php
-				printf(
-					/* translators: %s: reset date */
-					esc_html__( 'resets %s', 'arcio' ),
-					esc_html( date_i18n( get_option( 'date_format' ), strtotime( 'first day of next month' ) ) )
-				);
-				?>
-			</span>
-			<?php if ( ! empty( $quota['upgrade_url'] ) ) : ?>
-			<a href="<?php echo esc_url( $quota['upgrade_url'] ); ?>" class="arcio-quota-upgrade button button-primary button-small">
-				<?php esc_html_e( 'Upgrade for more analyses', 'arcio' ); ?>
-			</a>
-			<?php endif; ?>
-		<?php else : ?>
-			<span class="arcio-quota-count">
-				<?php
-				printf(
-					/* translators: 1: remaining, 2: limit */
-					esc_html__( '%1$d of %2$d analyses left this month', 'arcio' ),
-					(int) $quota['remaining'],
-					(int) $quota['limit']
-				);
-				?>
-			</span>
-			<div class="arcio-quota-track">
-				<div class="arcio-quota-fill" style="width:<?php echo esc_attr( min( 100, round( ( $quota['used'] / $quota['limit'] ) * 100 ) ) ); ?>%"></div>
-			</div>
-			<?php if ( ! empty( $quota['upgrade_url'] ) ) : ?>
+		<span class="arcio-quota-count" aria-live="polite">
+			<?php
+			printf(
+				/* translators: 1: remaining analyses, 2: monthly limit. */
+				esc_html__( '%1$d of %2$d analyses left this month', 'arcio' ),
+				(int) $quota['remaining'],
+				(int) $quota['limit']
+			);
+			?>
+		</span>
+		<div class="arcio-quota-track" aria-hidden="true">
+			<div class="arcio-quota-fill" style="width:<?php echo esc_attr( min( 100, round( 100 * $quota['used'] / $quota['limit'] ) ) ); ?>%"></div>
+		</div>
+		<?php if ( ! empty( $quota['upgrade_url'] ) ) : ?>
 			<a href="<?php echo esc_url( $quota['upgrade_url'] ); ?>" class="arcio-quota-upgrade-link">
-				<?php esc_html_e( 'See paid plans →', 'arcio' ); ?>
+				<?php esc_html_e( 'View plans', 'arcio' ); ?>
 			</a>
-			<?php endif; ?>
 		<?php endif; ?>
 	</div>
-	<?php endif; ?>
 
 	<!-- Post selector panel -->
 	<div class="arcio-panel">
 
+		<?php if ( $list->max_num_pages > 1 || $list_page > 1 ) : ?>
+			<nav class="arcio-batches" aria-label="<?php esc_attr_e( 'Post list pages', 'arcio' ); ?>">
+				<?php if ( $list_page > 1 ) : ?>
+					<a class="button" href="<?php echo esc_url( add_query_arg( 'arcio_batch', min( $list_page - 1, max( 1, $list->max_num_pages ) ) ) ); ?>"><?php esc_html_e( 'Newer posts', 'arcio' ); ?></a>
+				<?php endif; ?>
+				<?php
+				/* translators: 1: current page, 2: total pages. */
+				printf( esc_html__( 'Page %1$d of %2$d. Selections and filters apply to this page.', 'arcio' ), (int) $list_page, (int) $list->max_num_pages );
+				?>
+				<?php if ( $list_page < $list->max_num_pages ) : ?>
+					<a class="button" href="<?php echo esc_url( add_query_arg( 'arcio_batch', $list_page + 1 ) ); ?>"><?php esc_html_e( 'Older posts', 'arcio' ); ?></a>
+				<?php endif; ?>
+			</nav>
+		<?php endif; ?>
+
 		<!-- Filter tabs -->
-		<div class="arcio-process-filters" role="tablist">
-			<button class="arcio-filter-btn is-active" data-filter="all">
+		<div class="arcio-process-filters" role="group" aria-label="<?php esc_attr_e( 'Filter posts', 'arcio' ); ?>">
+			<button class="arcio-filter-btn is-active" aria-pressed="true" data-filter="all">
 				<?php esc_html_e( 'All', 'arcio' ); ?>
 				<span class="arcio-filter-count"><?php echo esc_html( count( $posts_data ) ); ?></span>
 			</button>
-			<button class="arcio-filter-btn" data-filter="unprocessed">
+			<button class="arcio-filter-btn" aria-pressed="false" data-filter="unprocessed">
 				<?php esc_html_e( 'Needs Processing', 'arcio' ); ?>
 				<span class="arcio-filter-count"><?php echo esc_html( $needs_processing_count ); ?></span>
 			</button>
-			<button class="arcio-filter-btn" data-filter="done">
+			<button class="arcio-filter-btn" aria-pressed="false" data-filter="done">
 				<?php esc_html_e( 'Up to Date', 'arcio' ); ?>
 				<span class="arcio-filter-count"><?php echo esc_html( count( $posts_data ) - $needs_processing_count ); ?></span>
 			</button>
@@ -193,7 +193,7 @@ $needs_processing_count = count( array_filter( $posts_data, fn( $p ) => $p['stat
 			<button
 				id="arcio-process-btn"
 				class="button button-primary button-large"
-				<?php echo $quota['limit_reached'] ? 'disabled' : ''; ?>
+				disabled
 			>
 				<?php esc_html_e( 'Process Selected Posts', 'arcio' ); ?>
 			</button>
@@ -204,7 +204,7 @@ $needs_processing_count = count( array_filter( $posts_data, fn( $p ) => $p['stat
 			</a>
 			<?php endif; ?>
 
-			<span id="arcio-process-status" class="arcio-process-status-text"></span>
+			<span id="arcio-process-status" class="arcio-process-status-text" aria-live="polite"></span>
 		</div>
 	</div>
 
@@ -216,9 +216,9 @@ $needs_processing_count = count( array_filter( $posts_data, fn( $p ) => $p['stat
 			<div class="arcio-pipeline-stage" id="stage-index">
 				<span class="arcio-stage-icon" aria-hidden="true">⚙</span>
 				<div>
-					<strong><?php esc_html_e( 'Building knowledge base', 'arcio' ); ?></strong>
+					<strong><?php esc_html_e( 'Preparing summaries', 'arcio' ); ?></strong>
 					<p style="margin:2px 0 0;color:#646970;font-size:12px;">
-						<?php esc_html_e( 'Reading your content and creating a semantic index so the AI knows what each post is about.', 'arcio' ); ?>
+						<?php esc_html_e( 'Preparing every selected post before analysis. Existing summaries are reused if the post is unchanged.', 'arcio' ); ?>
 					</p>
 				</div>
 			</div>
@@ -227,7 +227,7 @@ $needs_processing_count = count( array_filter( $posts_data, fn( $p ) => $p['stat
 				<div>
 					<strong><?php esc_html_e( 'Finding link opportunities', 'arcio' ); ?></strong>
 					<p style="margin:2px 0 0;color:#646970;font-size:12px;">
-						<?php esc_html_e( 'Scanning for the best places to add internal links that help readers and improve SEO.', 'arcio' ); ?>
+						<?php esc_html_e( 'Looking for relevant destinations and saving suggestions for your review.', 'arcio' ); ?>
 					</p>
 				</div>
 			</div>
@@ -236,17 +236,22 @@ $needs_processing_count = count( array_filter( $posts_data, fn( $p ) => $p['stat
 		<div class="arcio-progress-bar-wrap" style="margin-top:16px">
 			<div id="arcio-process-bar" class="arcio-progress-bar" style="width:0%;transition:width .4s"></div>
 		</div>
-		<p id="arcio-process-progress-text" style="color:#646970;font-size:13px;margin:6px 0 0"></p>
+		<p id="arcio-process-progress-text" role="status" style="color:#646970;font-size:13px;margin:6px 0 0"></p>
 	</div>
 
 	<!-- Results panel (shown after a run completes) -->
 	<div id="arcio-process-results" class="arcio-panel" style="display:none">
-		<h2 style="margin-top:0;color:#00a32a">&#10003; <?php esc_html_e( 'Processing Complete', 'arcio' ); ?></h2>
-		<p id="arcio-results-summary" style="font-size:15px"></p>
+		<h2 id="arcio-results-title" tabindex="-1"><?php esc_html_e( 'Processing results', 'arcio' ); ?></h2>
+		<p id="arcio-results-summary" role="status"></p>
+		<ul id="arcio-result-details"></ul>
+
 		<div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:8px">
 			<a href="<?php echo esc_url( admin_url( 'admin.php?page=arcio-suggestions' ) ); ?>" class="button button-primary">
 				<?php esc_html_e( 'Review Suggestions →', 'arcio' ); ?>
 			</a>
+			<button id="arcio-retry" class="button" style="display:none">
+				<?php esc_html_e( 'Retry failed posts', 'arcio' ); ?>
+			</button>
 			<button id="arcio-process-again" class="button">
 				<?php esc_html_e( 'Process More Posts', 'arcio' ); ?>
 			</button>
@@ -284,32 +289,25 @@ wp_enqueue_script(
 wp_add_inline_script(
 	'arcio-process-page',
 	'var arcioProcessPageData = ' . wp_json_encode( [
-		'allPosts' => array_values( $posts_data ),
-		'quota'    => $quota,
+		'connected' => Arcio_Relay_Client::is_connected(),
+		'quota'     => $quota,
 		'i18n' => [
-			'processSelectedPosts'          => __( 'Process Selected Posts', 'arcio' ),
-			'postsSelected'                 => __( 'post(s) selected', 'arcio' ),
-			'only'                          => __( 'Only', 'arcio' ),
-			'ofThe'                         => __( 'of the', 'arcio' ),
-			'selectedPostsWillBeProcessed'  => __( 'selected posts will be processed this month.', 'arcio' ),
-			'upgradeForUnlimited'           => __( 'See paid plans →', 'arcio' ),
-			'process'                       => __( 'Process', 'arcio' ),
-			'posts'                         => __( 'Post(s)', 'arcio' ),
-			'selectAtLeastOne'              => __( 'Select at least one post.', 'arcio' ),
-			'processing'                    => __( 'Processing…', 'arcio' ),
-			'processingPost'                => __( 'Processing post', 'arcio' ),
-			'of'                            => __( 'of', 'arcio' ),
-			'suggestions'                   => __( 'suggestion(s)', 'arcio' ),
-			'noNewSuggestions'              => __( 'No new suggestions', 'arcio' ),
-			'error'                         => __( 'Error', 'arcio' ),
-			'failed'                        => __( 'Failed', 'arcio' ),
-			'requestFailed'                 => __( 'Request failed', 'arcio' ),
-			'postsProcessed'                => __( 'post(s) processed', 'arcio' ),
-			'newLinkSuggestions'            => __( 'new link suggestion(s) ready to review.', 'arcio' ),
-			'noLinkSuggestions'             => __( 'No new link suggestions were found.', 'arcio' ),
-			'monthlyLimitReached'           => __( 'Monthly limit reached. Posts processed so far are shown above.', 'arcio' ),
-			'upgradeToProUnlimited'         => __( 'Upgrade your plan for more analyses →', 'arcio' ),
-			'freePostsRemainingThisMonth'   => __( 'analyses left this month', 'arcio' ),
+			'selected'  => __( 'Selected', 'arcio' ),
+			'prepare'   => __( 'Preparing summaries', 'arcio' ),
+			'analyze'   => __( 'Analyzing posts', 'arcio' ),
+			'indexed'   => __( 'Summaries updated', 'arcio' ),
+			'completed' => __( 'Analyses completed', 'arcio' ),
+			'failed'    => __( 'Failed', 'arcio' ),
+			'deferred'  => __( 'Not analyzed', 'arcio' ),
+			'new'       => __( 'New suggestions', 'arcio' ),
+			'ready'     => __( 'Ready', 'arcio' ),
+			'done'      => __( 'Up to date', 'arcio' ),
+			'request'   => __( 'The connection was interrupted. Refresh to check the result before retrying.', 'arcio' ),
+			'capped'    => __( 'Monthly allowance reached. You can still review your saved suggestions.', 'arcio' ),
+			/* translators: %d: remaining analyses. */
+			'limited'   => __( 'All selected posts will be prepared. Up to %d can be analyzed this month.', 'arcio' ),
+			/* translators: 1: remaining analyses, 2: monthly limit. */
+			'balance'   => __( '%1$d of %2$d analyses left this month', 'arcio' ),
 		],
 	] ) . ';',
 	'before'

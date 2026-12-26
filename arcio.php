@@ -2,10 +2,9 @@
 /**
  * Plugin Name: Arcio - AI Internal Linking
  * Plugin URI: https://getarcio.com/
- * Description: An advanced internal linking plugin leveraging LLM APIs to analyze content and suggest contextual links.
- * Version: 3.2.4
+ * Description: Find relevant internal links with AI, review the suggested text and destination, and apply approved links in WordPress.
+ * Version: 3.2.5
  * Requires at least: 6.0
- * Tested up to: 7.0
  * Requires PHP: 8.2
  * Author: Arcio
  * License: GPL v2 or later
@@ -137,14 +136,10 @@ if ( function_exists( 'arcio_fs' ) ) {
 			$freemius_link
 		) {
 			return sprintf(
-				/* translators: 1: user first name, 2: plugin title, 3: Freemius terms link */
-				'Hey %1$s,<br>' .
-				'Never miss an important update &mdash; opt in to let <b>%2$s</b> securely share ' .
-				'basic diagnostic data so we can improve compatibility with your site and notify you ' .
-				'about security patches. No content or personal data is ever shared. %3$s',
-				$user_first_name,
-				$plugin_title,
-				$freemius_link
+				/* translators: 1: plugin title, 2: Freemius information link. */
+				__( 'Connect <b>%1$s</b> through Freemius to use the managed AI service, including the free plan. Indexing and analysis send published content to Arcio. Saving a supported public post can send its title and up to 300 words for search. If you skip this step, you can still review saved suggestions and connect later from the Arcio dashboard. %2$s', 'arcio' ),
+				esc_html( $plugin_title ),
+				wp_kses_post( $freemius_link )
 			);
 		}, 10, 6 );
 
@@ -169,16 +164,10 @@ if ( function_exists( 'arcio_fs' ) ) {
 	/**
 	 * Handle Freemius license / plan change events.
 	 *
-	 * Resets the static premium-status cache in Arcio_Usage so the next
-	 * is_premium() call re-evaluates from the SDK, and prunes stale
-	 * monthly counter options from previous months.
+	 * Discard the previous account report and old monthly counters. Plan
+	 * eligibility is read directly from the SDK on every check.
 	 */
 	function arcio_on_license_change() {
-		// Force Arcio_Usage to re-evaluate premium status on next call.
-		// The static cache lives only for the current request, but clearing
-		// transients ensures any object-cached value is also fresh.
-		wp_cache_delete( 'alloptions', 'options' );
-
 		// Prune stale monthly usage counters (keep only the current month).
 		global $wpdb;
 		$current_key = 'arcio_monthly_count_' . gmdate( 'Y_m' );
@@ -186,7 +175,7 @@ if ( function_exists( 'arcio_fs' ) ) {
 		$wpdb->query(
 			$wpdb->prepare(
 				"DELETE FROM {$wpdb->options} WHERE option_name LIKE %s AND option_name != %s",
-				'arcio_monthly_count_%',
+				$wpdb->esc_like( 'arcio_monthly_count_' ) . '%',
 				$current_key
 			)
 		);
@@ -285,7 +274,7 @@ if ( function_exists( 'arcio_fs' ) ) {
 		define( 'ARCIO_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 	}
 	if ( ! defined( 'ARCIO_VERSION' ) ) {
-		define( 'ARCIO_VERSION', '3.2.4' );
+		define( 'ARCIO_VERSION', '3.2.5' );
 	}
 	define( 'ARCIO_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 	define( 'ARCIO_DB_VERSION', '1.3' );
@@ -330,7 +319,7 @@ if ( function_exists( 'arcio_fs' ) ) {
 		function arcio_get_post_types(): array {
 			$raw = get_option( 'arcio_post_types', '[]' );
 
-			$post_types = json_decode( $raw, true );
+			$post_types = is_array( $raw ) ? $raw : json_decode( (string) $raw, true );
 
 			if ( ! is_array( $post_types ) && ! empty( $raw ) ) {
 				// Backward compat: value may still be PHP-serialized.
@@ -345,7 +334,8 @@ if ( function_exists( 'arcio_fs' ) ) {
 				$post_types = [ 'post', 'page' ];
 			}
 
-			return $post_types;
+			// An enabled custom type can be removed or made private after setup.
+			return array_values( array_intersect( array_filter( $post_types, 'is_string' ), get_post_types( [ 'public' => true ] ) ) );
 		}
 	}
 

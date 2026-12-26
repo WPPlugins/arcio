@@ -90,6 +90,22 @@ class Arcio_Relay_Client {
 		return 'managed';
 	}
 
+	/** Skipping Freemius setup leaves the site without the installation needed by the relay. */
+	public static function is_connected(): bool {
+		if ( ! function_exists( 'arcio_fs' ) || ! arcio_fs()->is_registered() ) {
+			return false;
+		}
+		$install = arcio_fs()->get_site();
+		return $install && ! empty( $install->id ) && ! empty( $install->secret_key );
+	}
+
+	private static function connection_error(): WP_Error {
+		return new WP_Error(
+			'arcio_connection_required',
+			__( 'Connect this site to the free Arcio service from the Arcio dashboard before processing posts.', 'arcio' )
+		);
+	}
+
 	// -------------------------------------------------------------------------
 	// Billing units (one per analysis)
 	// -------------------------------------------------------------------------
@@ -104,18 +120,63 @@ class Arcio_Relay_Client {
 	public static function begin_billing_unit( string $purpose = 'analysis' ): string {
 		self::$billing_unit = [
 			'id'      => wp_generate_uuid4(),
+			'remote'  => false,
 			'purpose' => sanitize_key( $purpose ),
 		];
 		return self::$billing_unit['id'];
 	}
 
 	/**
-	 * Close the current billing unit (e.g. after a refund).
-	 *
-	 * @return void
+	 * Only a relay that explicitly reserved this unit needs a receipt. Older
+	 * relays keep their existing request limits and receive no extra calls.
 	 */
-	public static function end_billing_unit(): void {
+	public static function end_billing_unit( bool $complete = false ): bool {
+		$unit = self::$billing_unit;
 		self::$billing_unit = null;
+		if ( empty( $unit['remote'] ) ) {
+			return true;
+		}
+		try {
+			return self::get_instance()->finish_remote_unit( $unit, $complete );
+		} catch ( \Throwable $e ) {
+			Arcio_Logger::log( 'Usage confirmation interrupted', get_class( $e ) );
+			return false;
+		}
+	}
+
+	/** Confirm a saved result or release a failed attempt. The receipt contains no article text. */
+	private function finish_remote_unit( array $unit, bool $complete ): bool {
+		if ( ! self::is_connected() ) {
+			return false;
+		}
+		$payload = wp_json_encode( [
+			'unit_id' => $unit['id'],
+			'month'   => $unit['month'],
+			'outcome' => $complete ? 'complete' : 'cancel',
+		] );
+		// A receipt is idempotent. A lost first acknowledgement may be retried once.
+		for ( $attempt = 0; $attempt < 2; $attempt++ ) {
+			$auth = $this->get_auth_headers( $payload );
+			if ( ! $auth ) {
+				return false;
+			}
+			$response = wp_remote_post( self::RELAY_BASE . 'usage', [
+				'headers'     => [ 'Content-Type' => 'application/json' ] + $auth,
+				'body'        => $payload,
+				'timeout'     => 5,
+				'redirection' => 0,
+			] );
+			if ( is_wp_error( $response ) || (int) wp_remote_retrieve_response_code( $response ) >= 500 ) {
+				continue;
+			}
+			$data = json_decode( wp_remote_retrieve_body( $response ), true );
+			if ( 200 !== (int) wp_remote_retrieve_response_code( $response ) || true !== ( $data['success'] ?? false ) ) {
+				return false;
+			}
+			$this->capture_usage_headers( $response );
+			return true;
+		}
+		return false;
 	}
 
 	/**
@@ -169,9 +230,14 @@ class Arcio_Relay_Client {
 		if ( is_wp_error( $response ) ) {
 			return;
 		}
+		$month = wp_remote_retrieve_header( $response, 'x-arcio-usage-month' );
+		if ( '' !== $month && gmdate( 'Y_m' ) !== $month ) {
+			return;
+		}
 		$used  = wp_remote_retrieve_header( $response, 'x-arcio-usage-used' );
 		$limit = wp_remote_retrieve_header( $response, 'x-arcio-usage-limit' );
-		if ( '' === $used || '' === $limit || ! is_numeric( $used ) || ! is_numeric( $limit ) ) {
+		if ( ! is_scalar( $used ) || ! is_scalar( $limit ) || ! preg_match( '/^[0-9]+$/D', (string) $used )
+			|| ! preg_match( '/^[1-9][0-9]*$/D', (string) $limit ) ) {
 			return;
 		}
 		$scope = sanitize_key( (string) wp_remote_retrieve_header( $response, 'x-arcio-usage-scope' ) );
@@ -268,6 +334,9 @@ class Arcio_Relay_Client {
 	 * @return array|WP_Error OpenRouter-shaped response array, or WP_Error on failure.
 	 */
 	public function chat_completion( array $messages, string $model = '', int $max_tokens = 1000 ): array|\WP_Error {
+		if ( ! self::is_connected() ) {
+			return self::connection_error();
+		}
 		$payload = [
 			'messages'   => $messages,
 			'max_tokens' => $max_tokens,
@@ -275,17 +344,20 @@ class Arcio_Relay_Client {
 			// Newer relays count analyses by billing unit and by license.
 			// Older relays ignore these fields.
 			'billing'    => [
-				'unit_id' => self::$billing_unit['id'] ?? '',
-				'purpose' => self::$billing_unit['purpose'] ?? 'uncharged',
+				'protocol' => 1,
+				'month'    => self::$billing_unit['month'] ?? '',
+				'unit_id'  => self::$billing_unit['id'] ?? '',
+				'purpose'  => self::$billing_unit['purpose'] ?? 'uncharged',
 			],
 			'license'    => $this->get_license_hints(),
 		];
 
 		$json_payload = wp_json_encode( $payload );
-		$headers = array_merge(
-			[ 'Content-Type' => 'application/json' ],
-			$this->get_auth_headers( $json_payload )
-		);
+		$auth_headers = $this->get_auth_headers( $json_payload );
+		if ( empty( $auth_headers ) ) {
+			return self::connection_error();
+		}
+		$headers = array_merge( [ 'Content-Type' => 'application/json' ], $auth_headers );
 
 		$max_retries = 3;
 		$retry_delay = 2; // seconds
@@ -312,6 +384,14 @@ class Arcio_Relay_Client {
 			break;
 		}
 
+		if ( self::$billing_unit && ! is_wp_error( $response ) ) {
+			$receipt = wp_remote_retrieve_header( $response, 'x-arcio-reserved-unit' );
+			$month   = wp_remote_retrieve_header( $response, 'x-arcio-usage-month' );
+			if ( $receipt === self::$billing_unit['id'] && is_string( $month ) && preg_match( '/^\d{4}_\d{2}$/D', $month ) ) {
+				self::$billing_unit['remote'] = true;
+				self::$billing_unit['month']  = $month;
+			}
+		}
 		$this->capture_usage_headers( $response );
 
 		return $this->parse_relay_response( $response, 'chat' );
@@ -329,6 +409,9 @@ class Arcio_Relay_Client {
 	 *                          Error code 'relay_rate_limited' on HTTP 429.
 	 */
 	public function get_embedding( string $text ): array|\WP_Error {
+		if ( ! self::is_connected() ) {
+			return self::connection_error();
+		}
 		$payload = [
 			'text'       => $text,
 			'install_id' => $this->get_install_id(),
@@ -339,10 +422,11 @@ class Arcio_Relay_Client {
 		];
 
 		$json_payload = wp_json_encode( $payload );
-		$headers = array_merge(
-			[ 'Content-Type' => 'application/json' ],
-			$this->get_auth_headers( $json_payload )
-		);
+		$auth_headers = $this->get_auth_headers( $json_payload );
+		if ( empty( $auth_headers ) ) {
+			return self::connection_error();
+		}
+		$headers = array_merge( [ 'Content-Type' => 'application/json' ], $auth_headers );
 
 		$max_retries = 3;
 		$retry_delay = 2; // seconds
@@ -439,11 +523,27 @@ class Arcio_Relay_Client {
 			);
 		}
 
+		if ( 429 === (int) $code && 'analysis_limit' === ( $data['code'] ?? '' ) ) {
+			return new \WP_Error( 'arcio_monthly_limit_reached', Arcio_Usage::limit_message() );
+		}
+
 		if ( 429 === (int) $code ) {
 			return new \WP_Error(
 				'relay_rate_limited',
-				__( 'Monthly analysis limit reached. Please upgrade your Arcio plan for more analyses.', 'arcio' )
+				Arcio_Usage::account_limit_reached() ? Arcio_Usage::limit_message() : __( 'The Arcio service has reached a request limit. Check your plan and try again later.', 'arcio' )
 			);
+		}
+
+		if ( 409 === (int) $code ) {
+			$reason = $data['code'] ?? '';
+			if ( in_array( $reason, [ 'unknown_plan', 'license_sync' ], true ) ) {
+				return new \WP_Error( 'relay_plan_sync', __( 'The service could not confirm your plan. Refresh your Arcio account and retry.', 'arcio' ) );
+			}
+			return new \WP_Error( 'relay_busy', __( 'Another analysis is in progress or the reservation has expired. Please try again shortly.', 'arcio' ) );
+		}
+
+		if ( in_array( (int) $code, [ 401, 403 ], true ) ) {
+			return new \WP_Error( 'relay_access', __( 'Arcio could not verify this site. Check your Arcio account connection and try again.', 'arcio' ) );
 		}
 
 		if ( 200 !== (int) $code ) {
@@ -458,7 +558,7 @@ class Arcio_Relay_Client {
 
 		// The relay returns a response shaped like OpenRouter so all downstream
 		// parsing ($response['choices'][0]['message']['content']) works unchanged.
-		if ( empty( $data['choices'][0]['message']['content'] ) ) {
+		if ( ! is_string( $data['choices'][0]['message']['content'] ?? null ) || '' === trim( $data['choices'][0]['message']['content'] ) ) {
 			return new \WP_Error(
 				'relay_empty_response',
 				__( 'Arcio service returned an empty response.', 'arcio' )

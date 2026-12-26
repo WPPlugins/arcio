@@ -1,277 +1,208 @@
+/* global arcioProcessPageData, arcioData */
 jQuery( function ( $ ) {
+	'use strict';
 
-	var allPosts   = arcioProcessPageData.allPosts;
-	var quota      = arcioProcessPageData.quota;
-	var isPremium  = quota.is_premium;
-	var remaining  = isPremium ? Infinity : parseInt( quota.remaining, 10 );
-	var currentFilter = 'all';
+	const strings = arcioProcessPageData.i18n;
+	const rows = $( '.arcio-post-row' );
+	const checks = rows.find( '.arcio-post-checkbox' );
+	const selectAll = $( '#arcio-select-all' );
+	const button = $( '#arcio-process-btn' );
+	const results = $( '#arcio-process-results' );
+	const details = $( '#arcio-result-details' );
+	const progress = $( '#arcio-process-progress' );
+	let quota = arcioProcessPageData.quota;
+	let filter = 'all';
+	let busy = false;
+	let retry = [];
 
-	// Only ever link to http(s) URLs — rejects javascript: and other schemes.
-	function safeHttpUrl( url ) {
-		return ( typeof url === 'string' && /^https?:\/\//i.test( url ) ) ? url : '';
+	function rowFor( id ) {
+		return $( '.arcio-post-row[data-post-id="' + id + '"]' );
 	}
 
-	// ── Filter tabs ──────────────────────────────────────────────────────────
-	$( '.arcio-filter-btn' ).on( 'click', function () {
-		$( '.arcio-filter-btn' ).removeClass( 'is-active' );
-		$( this ).addClass( 'is-active' );
-		currentFilter = $( this ).data( 'filter' );
-		applyFilter();
-	} );
-
-	function applyFilter() {
-		$( '.arcio-post-row' ).each( function () {
-			var status = $( this ).data( 'status' );
-			var show   = ( currentFilter === 'all' ) ||
-			             ( currentFilter === 'unprocessed' && status !== 'done' ) ||
-			             ( currentFilter === 'done' && status === 'done' );
-			$( this ).toggle( show );
+	function refresh() {
+		const visible = rows.filter( function () {
+			const done = this.dataset.status === 'done';
+			return filter === 'all' || ( filter === 'done' ? done : ! done );
 		} );
-		updateSelectAllState();
+		rows.not( visible ).hide().find( ':checkbox' ).prop( 'checked', false );
+		visible.show();
+		const count = visible.find( ':checkbox:checked' ).length;
+		const complete = rows.filter( '[data-status="done"]' ).length;
+		const limit = quota.remaining <= 0;
+		const disabled = busy || limit || ! arcioProcessPageData.connected;
+		$( '[data-filter="done"] .arcio-filter-count' ).text( complete );
+		$( '[data-filter="unprocessed"] .arcio-filter-count' ).text( rows.length - complete );
+		$( '.arcio-filter-btn' ).prop( 'disabled', busy );
+		checks.prop( 'disabled', disabled );
+		selectAll.prop( {
+			disabled: disabled || ! visible.length,
+			checked: count > 0 && count === visible.length,
+			indeterminate: count > 0 && count < visible.length
+		} );
+		$( '#arcio-selected-summary' ).toggle( count > 0 ).text( strings.selected + ' ' + count );
+		button.prop( 'disabled', disabled || ! count );
+		$( '#arcio-process-status' ).text( limit ? strings.capped :
+			( count > quota.remaining ? strings.limited.replace( '%d', quota.remaining ) : '' ) );
+		$( '.arcio-quota-count' ).toggleClass( 'arcio-quota-maxed', limit )
+			.text( strings.balance.replace( '%1$d', quota.remaining ).replace( '%2$d', quota.limit ) );
+		$( '.arcio-quota-fill' ).css( 'width', Math.min( 100, Math.round( 100 * quota.used / quota.limit ) ) + '%' );
 	}
 
-	// ── Select all ───────────────────────────────────────────────────────────
-	$( '#arcio-select-all' ).on( 'change', function () {
-		var checked = $( this ).is( ':checked' );
-		$( '.arcio-post-row:visible .arcio-post-checkbox:not(:disabled)' ).prop( 'checked', checked );
-		updateActionBar();
+	$( '.arcio-filter-btn' ).on( 'click', function () {
+		if ( busy ) { return; }
+		filter = this.dataset.filter;
+		$( '.arcio-filter-btn' ).removeClass( 'is-active' ).attr( 'aria-pressed', 'false' );
+		$( this ).addClass( 'is-active' ).attr( 'aria-pressed', 'true' );
+		refresh();
 	} );
 
-	$( document ).on( 'change', '.arcio-post-checkbox', function () {
-		updateSelectAllState();
-		updateActionBar();
+	selectAll.on( 'change', function () {
+		checks.filter( function () {
+			return ! this.disabled && $( this ).closest( '.arcio-post-row' ).css( 'display' ) !== 'none';
+		} ).prop( 'checked', this.checked );
+		refresh();
 	} );
-
-	function updateSelectAllState() {
-		var visible   = $( '.arcio-post-row:visible .arcio-post-checkbox:not(:disabled)' );
-		var checked   = visible.filter( ':checked' );
-		var allCheck  = $( '#arcio-select-all' );
-		allCheck.prop( 'indeterminate', checked.length > 0 && checked.length < visible.length );
-		allCheck.prop( 'checked', visible.length > 0 && checked.length === visible.length );
-	}
-
-	function getSelectedIds() {
-		return $( '.arcio-post-checkbox:checked' ).map( function () {
-			return parseInt( $( this ).val(), 10 );
-		} ).get();
-	}
-
-	function updateActionBar() {
-		var ids         = getSelectedIds();
-		var count       = ids.length;
-		var btn         = $( '#arcio-process-btn' );
-		var summary     = $( '#arcio-selected-summary' );
-		var statusText  = $( '#arcio-process-status' );
-		if ( count === 0 ) {
-			summary.hide();
-			btn.prop( 'disabled', quota.limit_reached );
-			btn.text( arcioProcessPageData.i18n.processSelectedPosts );
-			statusText.text( '' );
-			return;
-		}
-
-		summary.show().text(
-			count + ' ' + arcioProcessPageData.i18n.postsSelected
-		);
-
-		if ( ! isPremium && count > remaining ) {
-			btn.text( arcioProcessPageData.i18n.processSelectedPosts );
-			btn.prop( 'disabled', remaining === 0 );
-			statusText.html(
-				'<span style="color:#996800">⚠ ' +
-				arcioProcessPageData.i18n.only + ' ' + remaining + ' ' +
-				arcioProcessPageData.i18n.ofThe + ' ' + count + ' ' +
-				arcioProcessPageData.i18n.selectedPostsWillBeProcessed +
-				( safeHttpUrl( quota.upgrade_url ) ? ' ' + $('<a>').attr('href', safeHttpUrl( quota.upgrade_url )).text(arcioProcessPageData.i18n.upgradeForUnlimited)[0].outerHTML : '' ) +
-				'</span>'
-			);
-		} else {
-			btn.text(
-				arcioProcessPageData.i18n.process + ' ' + count +
-				' ' + arcioProcessPageData.i18n.posts
-			);
-			btn.prop( 'disabled', false );
-			statusText.text( '' );
-		}
-	}
-
-	// ── Run pipeline ─────────────────────────────────────────────────────────
-	var totalSuggestions = 0;
-	var processedCount   = 0;
-
-	$( '#arcio-process-btn' ).on( 'click', function () {
-		var ids = getSelectedIds();
-		if ( ! ids.length ) {
-			alert( arcioProcessPageData.i18n.selectAtLeastOne );
-			return;
-		}
-
-		// Cap to remaining quota for free users.
-		if ( ! isPremium && ids.length > remaining ) {
-			ids = ids.slice( 0, remaining );
-		}
-
-		startProcessing( ids );
+	checks.on( 'change', refresh );
+	button.on( 'click', function () {
+		run( checks.filter( ':checked' ).map( function () { return Number( this.value ); } ).get() );
 	} );
-
+	$( '#arcio-retry' ).on( 'click', function () {
+		const ids = retry.slice();
+		$( '[data-filter="all"]' ).trigger( 'click' );
+		run( ids );
+	} );
 	$( '#arcio-process-again' ).on( 'click', function () {
-		$( '#arcio-process-results' ).hide();
-		$( '.arcio-post-checkbox' ).prop( 'checked', false );
-		updateActionBar();
-		updateSelectAllState();
-		window.scrollTo( { top: 0, behavior: 'smooth' } );
+		results.hide();
+		checks.prop( 'checked', false );
+		refresh();
+		$( '.arcio-filter-btn.is-active' ).trigger( 'focus' );
 	} );
 
-	function startProcessing( ids ) {
-		totalSuggestions = 0;
-		processedCount   = 0;
-
-		$( '#arcio-process-btn' ).prop( 'disabled', true );
-		$( '.arcio-post-checkbox' ).prop( 'disabled', true );
-		$( '#arcio-process-progress' ).show();
-		$( '#arcio-process-results' ).hide();
-		$( '#arcio-process-bar' ).css( 'width', '0%' );
-		$( '#stage-index, #stage-analyze' ).removeClass( 'is-active is-complete' );
-
-		var total = ids.length;
-
-		function processNext( queue ) {
-			if ( ! queue.length ) {
-				onAllDone( total );
-				return;
-			}
-
-			var postId = queue.shift();
-			var row    = $( '[data-post-id="' + postId + '"]' );
-
-			row.addClass( 'is-processing' );
-			$( '#result-' + postId ).html( '<span class="arcio-pill arcio-pill-processing">' + arcioProcessPageData.i18n.processing + '</span>' );
-
-			// Stage 1 visual.
-			$( '#stage-index' ).addClass( 'is-active' ).removeClass( 'is-complete' );
-			$( '#stage-analyze' ).removeClass( 'is-active is-complete' );
-			$( '#arcio-process-progress-text' ).text(
-				arcioProcessPageData.i18n.processingPost + ' ' +
-				( processedCount + 1 ) + ' ' + arcioProcessPageData.i18n.of + ' ' + total + '…'
-			);
-
-			$.post(
-				arcioData.ajaxUrl,
-				{
-					action:   'arcio_process_single_post',
-					nonce:    arcioData.nonces.process,
-					post_id:  postId,
-				},
-				function ( response ) {
-					processedCount++;
-					var pct = Math.round( ( processedCount / total ) * 100 );
-					$( '#arcio-process-bar' ).css( 'width', pct + '%' );
-
-					if ( response.success ) {
-						var data = response.data;
-
-						// Animate stages.
-						if ( data.indexed ) {
-							$( '#stage-index' ).addClass( 'is-complete' ).removeClass( 'is-active' );
-						} else {
-							$( '#stage-index' ).addClass( 'is-complete' ).removeClass( 'is-active' );
-						}
-						$( '#stage-analyze' ).addClass( 'is-complete' ).removeClass( 'is-active' );
-
-						totalSuggestions += ( data.suggestions || 0 );
-						row.removeClass( 'is-processing' ).addClass( 'is-done' );
-						row.data( 'status', 'done' );
-						var suggText = data.suggestions
-							? data.suggestions + ' ' + arcioProcessPageData.i18n.suggestions
-							: arcioProcessPageData.i18n.noNewSuggestions;
-						$( '#result-' + postId ).html(
-							'<span style="color:#00a32a;font-size:12px">&#10003; ' + suggText + '</span>'
-						);
-
-						// Update quota display if free user.
-						if ( ! isPremium && data.quota ) {
-							remaining = data.quota.is_premium ? Infinity : parseInt( data.quota.remaining, 10 );
-							updateQuotaBar( data.quota );
-						}
-
-					} else {
-						var errData = response.data || {};
-						row.removeClass( 'is-processing' ).addClass( 'is-error' );
-						var msg = errData.message || arcioProcessPageData.i18n.error;
-						$( '#result-' + postId ).empty().append(
-							$( '<span>' )
-								.css( { color: '#d63638', 'font-size': '12px' } )
-								.attr( 'title', msg )
-								.text( '✗ ' + arcioProcessPageData.i18n.failed )
-						);
-
-						if ( errData.limit_reached ) {
-							onLimitReached( errData.upgrade_url );
-							return; // Stop processing.
-						}
-					}
-
-					processNext( queue );
+	async function request( id, preparing ) {
+		try {
+			const response = await $.ajax( {
+				url: arcioData.ajaxUrl,
+				method: 'POST',
+				dataType: 'json',
+				data: {
+					action: preparing ? 'arcio_reindex_post' : 'arcio_process_single_post',
+					nonce: preparing ? arcioData.nonces.index : arcioData.nonces.process,
+					only_if_stale: preparing ? 1 : 0,
+					post_id: id
 				}
-			).fail( function () {
-				processedCount++;
-				row.removeClass( 'is-processing' ).addClass( 'is-error' );
-				$( '#result-' + postId ).html( '<span style="color:#d63638;font-size:12px">&#10007; ' + arcioProcessPageData.i18n.requestFailed + '</span>' );
-				processNext( queue );
 			} );
+			if ( response && response.data && typeof response.success === 'boolean' ) {
+				return response;
+			}
+		} catch ( error ) {
+			const response = error.responseJSON;
+			if ( response && response.data && response.data.message ) {
+				return { success: false, data: response.data };
+			}
 		}
-
-		processNext( ids.slice() );
+		// The server may have finished even if a browser lost the response.
+		// Do not automatically repeat an analysis with an unknown outcome.
+		return { success: false, uncertain: true, data: { message: strings.request } };
 	}
 
-	function onAllDone( total ) {
-		$( '#arcio-process-progress' ).hide();
-		$( '#arcio-process-results' ).show();
-
-		var summary = total + ' ' + arcioProcessPageData.i18n.postsProcessed;
-		if ( totalSuggestions > 0 ) {
-			summary += ' &mdash; <strong>' + totalSuggestions + ' ' + arcioProcessPageData.i18n.newLinkSuggestions + '</strong>';
-		} else {
-			summary += ' &mdash; ' + arcioProcessPageData.i18n.noLinkSuggestions;
+	function showResult( id, label, message, failed ) {
+		const row = rowFor( id );
+		row.removeClass( 'is-processing' ).toggleClass( 'is-error', failed );
+		row.find( '.arcio-post-result-col' ).text( label );
+		if ( message ) {
+			const title = row.find( '.arcio-post-title a' ).text().trim();
+			const item = $( '<li>' ).toggleClass( 'is-error', failed );
+			item.append( $( '<strong>' ).text( title ), document.createTextNode( ' — ' + message ) );
+			details.append( item );
 		}
-		$( '#arcio-results-summary' ).html( summary );
-
-		// Show upgrade nudge only if posts were processed and user is free.
-		if ( ! isPremium && totalSuggestions > 0 ) {
-			$( '#arcio-post-run-nudge' ).show();
-		}
-
-		$( '#arcio-process-btn' ).prop( 'disabled', false );
-		$( '.arcio-post-checkbox:not([disabled])' ).prop( 'disabled', false );
-		window.scrollTo( { top: $( '#arcio-process-results' ).offset().top - 40, behavior: 'smooth' } );
 	}
 
-	function onLimitReached( upgradeUrl ) {
-		$( '#arcio-process-progress' ).hide();
-		$( '#arcio-process-results' ).show();
-
-		var msg = arcioProcessPageData.i18n.monthlyLimitReached;
-		var safeUpgradeUrl = safeHttpUrl( upgradeUrl );
-		if ( safeUpgradeUrl ) {
-			msg += ' ' + $('<a>').attr('href', safeUpgradeUrl).text(arcioProcessPageData.i18n.upgradeToProUnlimited)[0].outerHTML;
+	async function run( ids ) {
+		if ( busy || ! arcioProcessPageData.connected || ! ids.length || quota.remaining <= 0 ) { return; }
+		busy = true;
+		retry = [];
+		const ready = [];
+		const indexed = new Set();
+		let analyzed = 0;
+		let suggestions = 0;
+		let failed = 0;
+		let deferred = 0;
+		let stop = false;
+		refresh();
+		results.hide();
+		details.empty();
+		progress.show();
+		$( '#arcio-process-bar' ).css( 'width', '0%' );
+		$( '#stage-index, #stage-analyze' ).removeClass( 'is-complete is-active' );
+		for ( const id of ids ) {
+			rowFor( id ).removeClass( 'is-error is-done' ).find( '.arcio-post-result-col' ).empty();
 		}
-		$( '#arcio-results-summary' ).html( msg );
-		$( '#arcio-process-btn' ).prop( 'disabled', true );
+
+		try {
+			// Prepare all selected destinations first, including when only one credit remains.
+			for ( const preparing of [ true, false ] ) {
+				const queue = preparing ? ids : ready;
+				const stage = $( preparing ? '#stage-index' : '#stage-analyze' );
+				const label = preparing ? strings.prepare : strings.analyze;
+				stage.addClass( 'is-active' );
+				for ( const [ index, id ] of queue.entries() ) {
+					if ( stop || ( ! preparing && quota.remaining <= 0 ) ) {
+						deferred += queue.length - index;
+						break;
+					}
+					const row = rowFor( id );
+					row.addClass( 'is-processing' );
+					$( '#arcio-process-progress-text' ).text( label + ' · ' + ( index + 1 ) + ' / ' + queue.length );
+					const response = await request( id, preparing );
+					const data = response.data;
+					if ( data.quota ) { quota = data.quota; }
+					if ( data.indexed ) { indexed.add( id ); }
+					if ( ! response.success ) {
+						const capped = data.error_code === 'arcio_monthly_limit_reached';
+						if ( capped ) {
+							deferred++;
+						} else {
+							failed++;
+							if ( ! response.uncertain ) { retry.push( id ); }
+						}
+						showResult( id, capped ? strings.deferred : strings.failed, data.message || strings.request, ! capped );
+						stop = Boolean( response.uncertain || data.limit_reached || data.error_code === 'relay_rate_limited' );
+					} else if ( preparing ) {
+						ready.push( id );
+						showResult( id, strings.ready, '', false );
+					} else if ( data.analyzed ) {
+						analyzed++;
+						suggestions += Number( data.suggestions || 0 );
+						row.attr( 'data-status', 'done' ).addClass( 'is-done' );
+						row.find( '.arcio-pill' ).attr( 'class', 'arcio-pill arcio-pill-done' ).text( strings.done );
+						showResult( id, strings.new + ' ' + data.suggestions, data.notice, false );
+					} else {
+						deferred++;
+						showResult( id, strings.deferred, data.notice, false );
+					}
+					const percent = ( preparing ? 0 : 50 ) + 50 * ( index + 1 ) / queue.length;
+					$( '#arcio-process-bar' ).css( 'width', Math.round( percent ) + '%' );
+				}
+				stage.removeClass( 'is-active' ).addClass( 'is-complete' );
+			}
+		} finally {
+			progress.hide();
+			checks.prop( 'checked', false );
+			busy = false;
+			refresh();
+			$( '#arcio-results-summary' ).text( [
+				strings.indexed + ' ' + indexed.size,
+				strings.completed + ' ' + analyzed,
+				strings.new + ' ' + suggestions,
+				strings.failed + ' ' + failed,
+				strings.deferred + ' ' + deferred
+			].join( '  ·  ' ) );
+			$( '#arcio-retry' ).toggle( retry.length > 0 && quota.remaining > 0 );
+			$( '#arcio-post-run-nudge' ).toggle( suggestions > 0 && ! failed && quota.remaining <= 2 );
+			results.show();
+			$( '#arcio-results-title' ).trigger( 'focus' );
+		}
 	}
 
-	function updateQuotaBar( q ) {
-		var bar = $( '#arcio-quota-bar' );
-		if ( ! bar.length ) return;
-
-		var used    = parseInt( q.used, 10 );
-		var limit   = parseInt( q.limit, 10 );
-		var pct     = Math.min( 100, Math.round( ( used / limit ) * 100 ) );
-
-		bar.find( '.arcio-quota-fill' ).css( 'width', pct + '%' );
-		bar.find( '.arcio-quota-count' ).text(
-			( limit - used ) + ' ' + arcioProcessPageData.i18n.of + ' ' + limit +
-			' ' + arcioProcessPageData.i18n.freePostsRemainingThisMonth
-		);
-	}
-
+	refresh();
 } );

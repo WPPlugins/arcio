@@ -270,6 +270,13 @@ class Arcio_Suggestions_Table extends WP_List_Table {
 		$after         = esc_html( $item->context_after );
 
 		$anchor_marked = '<mark>' . $anchor . '</mark>';
+		// Older suggestions may have trimmed contextual whitespace.
+		if ( preg_match( '/[\p{L}\p{N}]$/u', $before ) ) {
+			$before .= ' ';
+		}
+		if ( preg_match( '/^[\p{L}\p{N}]/u', $after ) ) {
+			$after = ' ' . $after;
+		}
 
 
 
@@ -505,19 +512,19 @@ class Arcio_Suggestions_Table extends WP_List_Table {
 
 				$html .= sprintf(
 
-					'<button class="button button-small arcio-suggestion-action" data-id="%d" data-action="approve" data-nonce="%s">%s</button> ',
+					'<button type="button" class="button button-small arcio-suggestion-action" data-id="%d" data-action="approve" data-nonce="%s">%s</button> ',
 
 					$id,
 
 					esc_attr( $nonce ),
 
-					esc_html__( 'Approve', 'arcio' )
+					( '1' === get_option( 'arcio_auto_insert', '0' ) ? esc_html__( 'Approve & apply', 'arcio' ) : esc_html__( 'Approve', 'arcio' ) )
 
 				);
 
 				$html .= sprintf(
 
-					'<button class="button button-small arcio-suggestion-action" data-id="%d" data-action="reject" data-nonce="%s">%s</button>',
+					'<button type="button" class="button button-small arcio-suggestion-action" data-id="%d" data-action="reject" data-nonce="%s">%s</button>',
 
 					$id,
 
@@ -535,7 +542,7 @@ class Arcio_Suggestions_Table extends WP_List_Table {
 
 				$html .= sprintf(
 
-					'<button class="button button-small button-primary arcio-suggestion-action" data-id="%d" data-action="apply" data-nonce="%s">%s</button> ',
+					'<button type="button" class="button button-small button-primary arcio-suggestion-action" data-id="%d" data-action="apply" data-nonce="%s">%s</button> ',
 
 					$id,
 
@@ -547,7 +554,7 @@ class Arcio_Suggestions_Table extends WP_List_Table {
 
 				$html .= sprintf(
 
-					'<button class="button button-small arcio-suggestion-action" data-id="%d" data-action="reject" data-nonce="%s">%s</button>',
+					'<button type="button" class="button button-small arcio-suggestion-action" data-id="%d" data-action="reject" data-nonce="%s">%s</button>',
 
 					$id,
 
@@ -565,7 +572,7 @@ class Arcio_Suggestions_Table extends WP_List_Table {
 
 				$html .= sprintf(
 
-					'<button class="button button-small arcio-suggestion-action" data-id="%d" data-action="revert" data-nonce="%s">%s</button>',
+					'<button type="button" class="button button-small arcio-suggestion-action" data-id="%d" data-action="revert" data-nonce="%s">%s</button>',
 
 					$id,
 
@@ -583,19 +590,19 @@ class Arcio_Suggestions_Table extends WP_List_Table {
 
 				$html .= sprintf(
 
-					'<button class="button button-small arcio-suggestion-action" data-id="%d" data-action="approve" data-nonce="%s">%s</button> ',
+					'<button type="button" class="button button-small arcio-suggestion-action" data-id="%d" data-action="approve" data-nonce="%s">%s</button> ',
 
 					$id,
 
 					esc_attr( $nonce ),
 
-					esc_html__( 'Approve', 'arcio' )
+					( '1' === get_option( 'arcio_auto_insert', '0' ) ? esc_html__( 'Approve & apply', 'arcio' ) : esc_html__( 'Approve', 'arcio' ) )
 
 				);
 
 				$html .= sprintf(
 
-					'<button class="button button-small arcio-suggestion-action" data-id="%d" data-action="delete" data-nonce="%s" data-confirm="%s">%s</button>',
+					'<button type="button" class="button button-small arcio-suggestion-action" data-id="%d" data-action="delete" data-nonce="%s" data-confirm="%s">%s</button>',
 
 					$id,
 
@@ -649,7 +656,7 @@ class Arcio_Suggestions_Table extends WP_List_Table {
 
 		return [
 
-			'approve' => __( 'Approve', 'arcio' ),
+			'approve' => '1' === get_option( 'arcio_auto_insert', '0' ) ? __( 'Approve & apply', 'arcio' ) : __( 'Approve', 'arcio' ),
 
 			'reject'  => __( 'Reject', 'arcio' ),
 
@@ -791,7 +798,11 @@ class Arcio_Suggestions_Table extends WP_List_Table {
 
 			$links[] = sprintf(
 
-				'<a href="%s" class="%s">%s <span class="count">(%s)</span></a>',
+				'<a data-review-filter="%s" data-count="%d" href="%s" class="%s">%s <span class="count">(%s)</span></a>',
+
+				esc_attr( $count_key ),
+
+				(int) $count,
 
 				esc_url( $url ),
 
@@ -813,6 +824,8 @@ class Arcio_Suggestions_Table extends WP_List_Table {
 				'a'    => [
 					'href'  => true,
 					'class' => true,
+					'data-review-filter' => true,
+					'data-count' => true,
 				],
 				'span' => [ 'class' => true ],
 			]
@@ -1054,7 +1067,13 @@ $table->prepare_items();
 
 
 
-	<!-- JS-driven inline action notices land here -->
+	<p class="arcio-intro">
+		<?php if ( '1' === get_option( 'arcio_auto_insert', '0' ) ) : ?>
+			<?php esc_html_e( 'Apply on approval is on. Confirming approval will edit the published source post.', 'arcio' ); ?>
+		<?php else : ?>
+			<?php esc_html_e( 'Approve saves your decision. Apply Link edits the source post.', 'arcio' ); ?>
+		<?php endif; ?>
+	</p>
 	<div id="arcio-notices" aria-live="polite"></div>
 
 	<form method="get" id="arcio-suggestions-form">
@@ -1091,4 +1110,3 @@ $table->prepare_items();
 	</form>
 
 </div><!-- .arcio-suggestions -->
-

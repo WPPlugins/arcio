@@ -45,53 +45,41 @@ class Arcio_Ajax {
 	 */
 	public function handle_process_single_post(): void {
 		$this->verify_request( 'process' );
+		$this->process_request();
+	}
 
+	/** Share the same validation and accounting with the legacy analysis action. */
+	private function process_request(): void {
 		$post_id = absint( $_POST['post_id'] ?? 0 );
-
 		if ( ! $post_id ) {
 			wp_send_json_error( [ 'message' => __( 'Invalid post ID.', 'arcio' ) ] );
 		}
-
 		if ( ! current_user_can( 'edit_post', $post_id ) ) {
 			wp_send_json_error( [ 'message' => __( 'Insufficient permissions to process this post.', 'arcio' ) ], 403 );
 		}
 
 		try {
-			$bg     = new Arcio_Background();
-			$result = $bg->process_single_post( $post_id );
-
-			if ( is_wp_error( $result ) ) {
-				$code = $result->get_error_code();
-				wp_send_json_error( [
-					'message'       => $result->get_error_message(),
-					'error_code'    => $code,
-					'limit_reached' => ( $code === 'arcio_monthly_limit_reached' ),
-					'upgrade_url'   => ( $code === 'arcio_monthly_limit_reached' && function_exists( 'arcio_fs' ) )
-						? arcio_fs()->get_upgrade_url()
-						: '',
-				] );
-			}
-
-			$response = [
-				'post_id'     => $post_id,
-				'indexed'     => $result['indexed'],
-				'suggestions' => $result['suggestions'],
-				'quota'       => Arcio_Usage::get_quota_summary(),
-			];
-
-			if ( ! empty( $result['notice'] ) ) {
-				$response['notice'] = $result['notice'];
-			}
-
-			wp_send_json_success( $response );
-
+			$result = ( new Arcio_Background() )->process_single_post( $post_id );
 		} catch ( \Throwable $e ) {
-			Arcio_Logger::log( 'AJAX Error', $e->getMessage() );
+			Arcio_Logger::log( 'Analysis exception for post ' . $post_id, get_class( $e ) );
+			$result = new WP_Error( 'exception', __( 'Analysis stopped unexpectedly. Retry this post.', 'arcio' ) );
+		}
+		$quota = Arcio_Usage::get_quota_summary();
+		if ( is_wp_error( $result ) ) {
+			$details = $result->get_error_data();
 			wp_send_json_error( [
-				'message'    => __( 'An internal error occurred. Please check the logs for details.', 'arcio' ),
-				'error_code' => 'exception',
+				'post_id'       => $post_id,
+				'indexed'       => ! empty( $details['indexed'] ),
+				'analyzed'      => false,
+				'message'       => $result->get_error_message(),
+				'error_code'    => $result->get_error_code(),
+				'limit_reached' => $quota['limit_reached'],
+				'upgrade_url'   => $quota['limit_reached'] ? $quota['upgrade_url'] : '',
+				'quota'         => $quota,
 			] );
 		}
+
+		wp_send_json_success( $result + [ 'post_id' => $post_id, 'quota' => $quota ] );
 	}
 
 	/**
@@ -118,6 +106,7 @@ class Arcio_Ajax {
 
 			$query = new WP_Query( [
 				'post_status'    => 'publish',
+				'has_password'   => false,
 				'post_type'      => $post_types,
 				'posts_per_page' => -1,
 				'fields'         => 'ids',
@@ -127,34 +116,30 @@ class Arcio_Ajax {
 		} elseif ( is_array( $raw_post_ids ) ) {
 			$post_ids = array_map( 'absint', $raw_post_ids );
 			$post_ids = array_filter( $post_ids );
-			$post_ids = array_values( $post_ids );
+			$post_ids = array_values( array_unique( $post_ids ) );
 		} else {
 			$post_ids = $background->get_unanalyzed_posts( 50 );
 		}
 
 		// Filter out posts the user cannot edit.
 		$post_ids = array_filter( $post_ids, function( $pid ) {
-			return current_user_can( 'edit_post', $pid );
+			return current_user_can( 'edit_post', $pid ) && Arcio_Indexer::is_eligible( get_post( $pid ) );
 		});
-		$post_ids = array_values( $post_ids );
+		$post_ids = array_values( array_unique( $post_ids ) );
 
 		if ( empty( $post_ids ) ) {
 			wp_send_json_error( [ 'message' => __( 'No posts to analyze, or insufficient permissions.', 'arcio' ) ] );
 		}
 
 		// ---------------------------------------------------------------------------
-		// Free-plan quota: cap the queue to however many analyses remain this month.
+		// Cap the queue to however many analyses remain this month.
 		// ---------------------------------------------------------------------------
 		$remaining = Arcio_Usage::get_remaining();
 		if ( $remaining !== PHP_INT_MAX && count( $post_ids ) > $remaining ) {
 			if ( $remaining === 0 ) {
 				$quota = Arcio_Usage::get_quota_summary();
 				wp_send_json_error( [
-					'message'       => sprintf(
-						/* translators: %d: monthly limit */
-						__( 'Monthly limit of %d analyses reached. Upgrade your plan for more analyses, or wait until the count resets next month.', 'arcio' ),
-						Arcio_Usage::FREE_MONTHLY_LIMIT
-					),
+					'message'       => Arcio_Usage::limit_message(),
 					'limit_reached' => true,
 					'upgrade_url'   => $quota['upgrade_url'],
 				] );
@@ -199,44 +184,7 @@ class Arcio_Ajax {
 	 */
 	public function handle_analyze_single_post(): void {
 		$this->verify_request( 'analyze' );
-
-		$post_id = absint( $_POST['post_id'] ?? 0 );
-
-		if ( ! $post_id ) {
-			wp_send_json_error( [ 'message' => __( 'Invalid post ID', 'arcio' ) ] );
-		}
-
-		if ( ! current_user_can( 'edit_post', $post_id ) ) {
-			wp_send_json_error( [ 'message' => __( 'Insufficient permissions to analyze this post.', 'arcio' ) ], 403 );
-		}
-
-		try {
-			$bg = new Arcio_Background();
-			$result = $bg->analyze_single_post( $post_id );
-
-			if ( is_wp_error( $result ) ) {
-				Arcio_Logger::log( 'Analyze Error', $result->get_error_message() );
-				$error_code = $result->get_error_code();
-				wp_send_json_error( [
-					'message'    => $result->get_error_message(),
-					'error_code' => $error_code,
-				] );
-			}
-		} catch ( \Throwable $e ) {
-			Arcio_Logger::log( 'AJAX Error', $e->getMessage() . ' in ' . $e->getFile() . ':' . $e->getLine() );
-			wp_send_json_error( [
-				'message'    => __( 'An internal error occurred. Please check the logs for details.', 'arcio' ),
-				'error_code' => 'exception',
-			] );
-		}
-
-		$response = [ 'post_id' => $post_id ];
-
-		if ( isset( $result ) && is_array( $result ) && ! empty( $result['notice'] ) ) {
-			$response['notice'] = $result['notice'];
-		}
-
-		wp_send_json_success( $response );
+		$this->process_request();
 	}
 
 	/**
@@ -256,93 +204,68 @@ class Arcio_Ajax {
 	 * Accepts 'suggestion_id' and 'action_type' (approve|reject|delete).
 	 */
 	public function handle_update_suggestion(): void {
-		global $wpdb;
-
 		$this->verify_request( 'suggestions' );
+		$id     = absint( $_POST['suggestion_id'] ?? 0 );
+		$action = sanitize_key( $_POST['action_type'] ?? '' );
+		$result = $this->change_suggestion( $id, $action, ! empty( $_POST['apply_on_approval'] ) );
+		if ( is_wp_error( $result ) ) {
+			wp_send_json_error( [ 'message' => $result->get_error_message() ] + (array) $result->get_error_data() );
+		}
+		wp_send_json_success( $result );
+	}
 
-		$id          = absint( $_POST['suggestion_id'] ?? 0 );
-		$action_type = sanitize_key( $_POST['action_type'] ?? '' );
-
-		if ( ! in_array( $action_type, [ 'approve', 'reject', 'delete', 'apply' ], true ) ) {
-			wp_send_json_error( [ 'message' => __( 'Invalid action type', 'arcio' ) ], 400 );
+	/** Use identical transition rules for single and bulk reviews. */
+	private function change_suggestion( int $id, string $action, bool $confirmed ): array|WP_Error {
+		global $wpdb;
+		if ( ! in_array( $action, [ 'approve', 'reject', 'apply', 'delete' ], true ) ) {
+			return new WP_Error( 'invalid_action', __( 'Invalid action type.', 'arcio' ) );
+		}
+		$table = $wpdb->prefix . 'arcio_suggestions';
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$row = $wpdb->get_row( $wpdb->prepare( "SELECT source_post_id, status FROM {$wpdb->prefix}arcio_suggestions WHERE id = %d", $id ) );
+		if ( ! $row || ! current_user_can( 'edit_post', $row->source_post_id ) ) {
+			return new WP_Error( 'unavailable', __( 'This suggestion is unavailable or you cannot edit its post.', 'arcio' ) );
+		}
+		$post_id = (int) $row->source_post_id;
+		$status  = $row->status;
+		$where   = [ 'id' => $id, 'status' => $status ];
+		if ( 'applied' === $status ) {
+			return new WP_Error( 'already_applied', __( 'Revert this link before changing its review status.', 'arcio' ) );
 		}
 
-		$table      = $wpdb->prefix . 'arcio_suggestions';
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-		$suggestion = $wpdb->get_row( 
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-			$wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d", $id ) 
-		);
-		if ( ! $suggestion ) {
-			wp_send_json_error( [ 'message' => __( 'Suggestion not found', 'arcio' ) ], 404 );
+		$auto = 'approve' === $action && '1' === get_option( 'arcio_auto_insert', '0' );
+		if ( $auto && ! $confirmed ) {
+			return new WP_Error( 'confirmation_required', __( 'Apply on approval is enabled. Reload and confirm the edit before approving.', 'arcio' ) );
 		}
 
-		if ( ! current_user_can( 'edit_post', $suggestion->source_post_id ) ) {
-			wp_send_json_error( [ 'message' => __( 'Insufficient permissions to edit this post.', 'arcio' ) ], 403 );
+		if ( 'delete' === $action ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$changed = $wpdb->delete( $table, $where, [ '%d', '%s' ] );
+			$status  = 'deleted';
+		} elseif ( 'apply' !== $action ) {
+			$status = 'approve' === $action ? 'approved' : 'rejected';
+			if ( $status === $row->status ) {
+				return new WP_Error( 'unchanged', __( 'This decision was already saved. Reload to see the current status.', 'arcio' ) );
+			}
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$changed = $wpdb->update( $table, [ 'status' => $status ], $where, [ '%s' ], [ '%d', '%s' ] );
 		}
 
-		$new_status = '';
-
-		switch ( $action_type ) {
-			case 'approve':
-				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-				$wpdb->update(
-					$table,
-					[ 'status' => 'approved' ],
-					[ 'id' => $id ],
-					[ '%s' ],
-					[ '%d' ]
-				);
-				$new_status = 'approved';
-
-				if ( get_option( 'arcio_auto_insert', '0' ) === '1' ) {
-					$linker = new Arcio_Linker();
-					$result = $linker->apply_suggestion( $id );
-					if ( is_wp_error( $result ) ) {
-						Arcio_Logger::log( 'Auto-insert failed: ' . $result->get_error_message() );
-						/* translators: %s: error message */
-					wp_send_json_error( [ 'message' => sprintf( __( 'Approved, but apply failed: %s', 'arcio' ), $result->get_error_message() ) ], 400 );
-					} else {
-						$new_status = 'applied';
-					}
+		if ( 'apply' !== $action && ! $changed ) {
+			return new WP_Error( 'unchanged', __( 'The suggestion could not be changed. Reload and check its status.', 'arcio' ) );
+		}
+		if ( $auto || 'apply' === $action ) {
+			$result = ( new Arcio_Linker() )->apply_suggestion( $id );
+			if ( is_wp_error( $result ) ) {
+				if ( $auto && ! in_array( $result->get_error_code(), [ 'history_failed', 'edit_unverified' ], true ) ) {
+					/* translators: %s: the reason insertion failed. */
+					return new WP_Error( 'approved_only', sprintf( __( 'Approved, but the link was not applied. %s', 'arcio' ), $result->get_error_message() ), compact( 'id', 'post_id', 'status' ) );
 				}
-				break;
-
-			case 'apply':
-				$linker = new Arcio_Linker();
-				$result = $linker->apply_suggestion( $id );
-				if ( is_wp_error( $result ) ) {
-					Arcio_Logger::log( 'Apply failed: ' . $result->get_error_message() );
-					/* translators: %s: error message */
-				wp_send_json_error( [ 'message' => sprintf( __( 'Apply failed: %s', 'arcio' ), $result->get_error_message() ) ], 400 );
-				} else {
-					$new_status = 'applied';
-				}
-				break;
-
-			case 'reject':
-				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-				$wpdb->update(
-					$table,
-					[ 'status' => 'rejected' ],
-					[ 'id' => $id ],
-					[ '%s' ],
-					[ '%d' ]
-				);
-				$new_status = 'rejected';
-				break;
-
-			case 'delete':
-				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-				$wpdb->delete( $table, [ 'id' => $id ], [ '%d' ] );
-				$new_status = 'deleted';
-				break;
+				return $result;
+			}
+			$status = 'applied';
 		}
-
-		wp_send_json_success( [
-			'id'     => $id,
-			'status' => $new_status,
-		] );
+		return compact( 'id', 'post_id', 'status' );
 	}
 
 	/**
@@ -351,77 +274,30 @@ class Arcio_Ajax {
 	 * Accepts 'suggestion_ids' (array) and 'action_type' (approve|reject|delete|apply).
 	 */
 	public function handle_bulk_action(): void {
-		global $wpdb;
-
 		$this->verify_request( 'suggestions' );
-
-		$ids         = array_map( 'absint', (array) ( $_POST['suggestion_ids'] ?? [] ) );
-		$ids         = array_filter( $ids );
-		$ids         = array_values( $ids );
-		$action_type = sanitize_key( $_POST['action_type'] ?? '' );
-
-		if ( ! in_array( $action_type, [ 'approve', 'reject', 'delete', 'apply' ], true ) ) {
-			wp_send_json_error( [ 'message' => __( 'Invalid action type', 'arcio' ) ], 400 );
+		$ids       = array_unique( array_filter( array_map( 'absint', (array) ( $_POST['suggestion_ids'] ?? [] ) ) ) );
+		$action    = sanitize_key( $_POST['action_type'] ?? '' );
+		$confirmed = ! empty( $_POST['apply_on_approval'] );
+		if ( ! $ids || ! in_array( $action, [ 'approve', 'reject', 'apply', 'delete' ], true ) ) {
+			wp_send_json_error( [ 'message' => __( 'Select suggestions and a valid action.', 'arcio' ) ], 400 );
 		}
 
-		if ( empty( $ids ) ) {
-			wp_send_json_error( [ 'message' => __( 'No suggestion IDs provided', 'arcio' ) ], 400 );
-		}
-
-		$table = $wpdb->prefix . 'arcio_suggestions';
-
+		$results = [];
+		$errors  = [];
 		foreach ( $ids as $id ) {
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-			$suggestion = $wpdb->get_row( $wpdb->prepare( "SELECT source_post_id FROM {$table} WHERE id = %d", $id ) );
-			if ( ! $suggestion || ! current_user_can( 'edit_post', $suggestion->source_post_id ) ) {
-				continue;
-			}
-
-			switch ( $action_type ) {
-				case 'approve':
-					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-					$wpdb->update(
-						$table,
-						[ 'status' => 'approved' ],
-						[ 'id' => $id ],
-						[ '%s' ],
-						[ '%d' ]
-					);
-					if ( get_option( 'arcio_auto_insert', '0' ) === '1' ) {
-						$linker = new Arcio_Linker();
-						$linker->apply_suggestion( $id );
-					}
-					break;
-
-				case 'reject':
-					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-					$wpdb->update(
-						$table,
-						[ 'status' => 'rejected' ],
-						[ 'id' => $id ],
-						[ '%s' ],
-						[ '%d' ]
-					);
-					break;
-
-				case 'delete':
-					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-					$wpdb->delete( $table, [ 'id' => $id ], [ '%d' ] );
-					break;
-
-				case 'apply':
-					$linker = new Arcio_Linker();
-					$result = $linker->apply_suggestion( $id );
-					if ( is_wp_error( $result ) ) {
-						Arcio_Logger::log( "Bulk apply failed for ID {$id}: " . $result->get_error_message() );
-					}
-					break;
+			$result = $this->change_suggestion( $id, $action, $confirmed );
+			if ( is_wp_error( $result ) ) {
+				$errors[] = [ 'id' => $id, 'message' => $result->get_error_message() ] + (array) $result->get_error_data();
+			} else {
+				$results[] = $result;
 			}
 		}
-
 		wp_send_json_success( [
-			'processed' => count( $ids ),
-			'action'    => $action_type,
+			'processed' => count( $results ),
+			'failed'    => count( $errors ),
+			'results'   => $results,
+			'errors'    => $errors,
+			'action'    => $action,
 		] );
 	}
 
@@ -457,7 +333,7 @@ class Arcio_Ajax {
 		// Post types: sanitize each element as a key string.
 		$arcio_post_types = isset( $_POST['arcio_post_types'] ) ? array_map( 'sanitize_text_field', wp_unslash( (array) $_POST['arcio_post_types'] ) ) : [];
 		$post_types = array_map( 'sanitize_key', $arcio_post_types );
-		$post_types = array_filter( $post_types );
+		$post_types = array_intersect( array_unique( $post_types ), get_post_types( [ 'public' => true ] ) );
 
 		if ( empty( $post_types ) ) {
 			$post_types = [ 'post' ];
@@ -510,33 +386,12 @@ class Arcio_Ajax {
 
 		// Filter out posts the user cannot edit.
 		$post_ids = array_filter( $post_ids, function( $pid ) {
-			return current_user_can( 'edit_post', $pid );
+			return current_user_can( 'edit_post', $pid ) && Arcio_Indexer::is_eligible( get_post( $pid ) );
 		});
-		$post_ids = array_values( $post_ids );
+		$post_ids = array_values( array_unique( $post_ids ) );
 
 		if ( empty( $post_ids ) ) {
 			wp_send_json_error( [ 'message' => __( 'All manageable posts are already indexed and up to date.', 'arcio' ) ] );
-		}
-
-		// ---------------------------------------------------------------------------
-		// Free-plan quota: cap the queue to however many runs remain this month.
-		// ---------------------------------------------------------------------------
-		$remaining = Arcio_Usage::get_remaining();
-		if ( $remaining !== PHP_INT_MAX && count( $post_ids ) > $remaining ) {
-			if ( $remaining === 0 ) {
-				$quota = Arcio_Usage::get_quota_summary();
-				wp_send_json_error( [
-					'message'       => sprintf(
-						/* translators: %d: monthly limit */
-						__( 'Monthly limit of %d analyses reached. Upgrade your plan for more analyses, or wait until the count resets next month.', 'arcio' ),
-						Arcio_Usage::FREE_MONTHLY_LIMIT
-					),
-					'limit_reached' => true,
-					'upgrade_url'   => $quota['upgrade_url'],
-				] );
-			}
-			// Trim to the number of operations still available this month.
-			$post_ids = array_slice( $post_ids, 0, $remaining );
 		}
 
 		// If the client requested background processing and Action Scheduler is available,
@@ -585,8 +440,19 @@ class Arcio_Ajax {
 			wp_send_json_error( [ 'message' => __( 'Insufficient permissions to index this post.', 'arcio' ) ], 403 );
 		}
 
+		if ( ! Arcio_Indexer::is_eligible( get_post( $post_id ) ) ) {
+			wp_send_json_error( [ 'message' => __( 'This post is no longer eligible for indexing.', 'arcio' ) ] );
+		}
 		$indexer = new Arcio_Indexer();
-		$result  = $indexer->index_post( $post_id );
+		if ( ! empty( $_POST['only_if_stale'] ) && ! $indexer->post_needs_index( $post_id ) ) {
+			wp_send_json_success( [ 'post_id' => $post_id, 'indexed' => false ] );
+		}
+		try {
+			$result = $indexer->index_post( $post_id );
+		} catch ( \Throwable $e ) {
+			Arcio_Logger::log( 'Indexing exception for post ' . $post_id, get_class( $e ) );
+			$result = new WP_Error( 'exception', __( 'Indexing stopped unexpectedly. Retry this post.', 'arcio' ) );
+		}
 
 		if ( is_wp_error( $result ) ) {
 			$error_code = $result->get_error_code();
@@ -598,6 +464,7 @@ class Arcio_Ajax {
 
 		wp_send_json_success( [
 			'post_id' => $post_id,
+			'indexed' => true,
 			'message' => __( 'Post re-indexed successfully.', 'arcio' ),
 		] );
 	}

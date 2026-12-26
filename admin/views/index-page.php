@@ -16,6 +16,7 @@ $post_types     = arcio_get_post_types();
 
 $all_posts = get_posts( [
 	'post_status'    => 'publish',
+	'has_password'   => false,
 	'post_type'      => $post_types,
 	'posts_per_page' => 100,
 	'orderby'        => 'modified',
@@ -45,6 +46,7 @@ $needs_indexing_count = $stats['not_indexed'] + $stats['stale'];
 	data-total-posts="<?php echo esc_attr( $stats['total'] ); ?>"
 >
 	<h1 class="wp-heading-inline"><?php esc_html_e( 'Arcio — Post Index', 'arcio' ); ?></h1>
+	<?php Arcio_Admin::connection_notice(); ?>
 	<hr class="wp-header-end">
 
 	<div id="arcio-index-notices" aria-live="polite"></div>

@@ -52,11 +52,7 @@ class Arcio_Usage {
 	 * @return bool
 	 */
 	public static function is_premium(): bool {
-		static $result = null;
-		if ( $result === null ) {
-			$result = function_exists( 'arcio_fs' ) && arcio_fs()->can_use_premium_code();
-		}
-		return $result;
+		return function_exists( 'arcio_fs' ) && (bool) arcio_fs()->can_use_premium_code();
 	}
 
 	/**
@@ -83,8 +79,9 @@ class Arcio_Usage {
 			}
 		}
 
-		// Fallback: unrecognised paid plan — grant the highest defined limit.
-		return max( self::PLAN_LIMITS );
+		// During a plan change prefer a fresh verified allowance over guessing a tier.
+		$account = self::get_account_usage();
+		return $account['limit'] ?? self::FREE_MONTHLY_LIMIT;
 	}
 
 	/**
@@ -122,7 +119,7 @@ class Arcio_Usage {
 	 * @return bool
 	 */
 	public static function account_limit_reached(): bool {
-		$account = self::get_account_usage( HOUR_IN_SECONDS );
+		$account = self::get_account_usage();
 		return null !== $account && $account['used'] >= $account['limit'];
 	}
 
@@ -145,7 +142,8 @@ class Arcio_Usage {
 	 * @return int
 	 */
 	public static function get_remaining(): int {
-		return max( 0, self::get_plan_limit() - self::get_monthly_count() );
+		$balance = self::get_balance();
+		return max( 0, $balance['limit'] - $balance['used'] );
 	}
 
 	/**
@@ -154,27 +152,40 @@ class Arcio_Usage {
 	 * @return bool
 	 */
 	public static function can_analyze(): bool {
-		return self::get_monthly_count() < self::get_plan_limit() && ! self::account_limit_reached();
+		return self::get_remaining() > 0;
 	}
 
 	/**
 	 * Atomically claim a quota slot if below the plan limit. Use this BEFORE
 	 * initiating API calls to prevent concurrency/race conditions going over limit.
 	 *
-	 * @return bool True if quota was claimed (incremented), false if limit reached.
+	 * @param string|null $claimed_key Receives the month actually debited for a possible refund.
+	 * @return bool True when one credit was reserved.
 	 */
-	public static function claim_quota(): bool {
+	public static function claim_quota( ?string &$claimed_key = null ): bool {
 		global $wpdb;
-		$key   = self::get_month_key();
-		$limit = self::get_plan_limit();
+		$key     = self::get_month_key();
+		$balance = self::get_balance();
+		$limit   = $balance['limit'];
 
-		if ( self::account_limit_reached() ) {
+		if ( $balance['used'] >= $limit ) {
 			return false;
 		}
 
-		if ( get_option( $key ) === false ) {
-			// Ensures the row exists for the atomic query to target.
-			add_option( $key, 0, '', false );
+		if ( false === get_option( $key ) ) {
+			// add_option() can overwrite a concurrent first reservation with zero.
+			// Insert a missing row only. Never update an existing counter here.
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$created = $wpdb->query(
+				$wpdb->prepare(
+					"INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, '0', 'no')",
+					$key
+				)
+			);
+			wp_cache_delete( 'notoptions', 'options' );
+			if ( false === $created ) {
+				return false;
+			}
 		}
 
 		// Atomic conditional update prevents bypassing quota across concurrent threads.
@@ -187,8 +198,9 @@ class Arcio_Usage {
 			)
 		);
 
-		if ( $updated ) {
-			wp_cache_delete( $key, 'options' );
+		wp_cache_delete( $key, 'options' );
+		if ( 1 === $updated ) {
+			$claimed_key = $key;
 			// Tag the relay calls of this analysis so the relay can count it once.
 			Arcio_Relay_Client::begin_billing_unit( 'analysis' );
 			return true;
@@ -200,9 +212,11 @@ class Arcio_Usage {
 	/**
 	 * Refund a previously claimed quota (e.g. if an API call forcefully fails).
 	 */
-	public static function refund_quota(): void {
+	public static function refund_quota( string $key = '' ): void {
 		global $wpdb;
-		$key = self::get_month_key();
+		if ( ! preg_match( '/^arcio_monthly_count_[0-9]{4}_[0-9]{2}$/D', $key ) ) {
+			$key = self::get_month_key();
+		}
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$wpdb->query(
@@ -214,6 +228,28 @@ class Arcio_Usage {
 
 		wp_cache_delete( $key, 'options' );
 		Arcio_Relay_Client::end_billing_unit();
+	}
+
+	/** Keep the counter, queue and user-facing balance in agreement. */
+	private static function get_balance(): array {
+		$limit   = self::get_plan_limit();
+		$used    = self::get_monthly_count();
+		$scope   = 'site';
+		$account = self::get_account_usage();
+		if ( null !== $account ) {
+			$limit = min( $limit, $account['limit'] );
+			$used  = max( $used, $account['used'] );
+			$scope = 'license' === $account['scope'] ? 'account' : 'site';
+		}
+		return compact( 'limit', 'used', 'scope' );
+	}
+
+	public static function limit_message(): string {
+		return sprintf(
+			/* translators: %s: current plan allowance */
+			__( 'You have used the monthly allowance of %s analyses. Check your plan or wait for the next monthly reset.', 'arcio' ),
+			number_format_i18n( self::get_balance()['limit'] )
+		);
 	}
 
 	/**
@@ -231,17 +267,10 @@ class Arcio_Usage {
 	 */
 	public static function get_quota_summary(): array {
 		$is_premium = self::is_premium();
-		$limit      = self::get_plan_limit();
-		$used       = self::get_monthly_count();
-		$scope      = 'site';
-		$account    = self::get_account_usage();
-
-		if ( null !== $account ) {
-			// Prefer the relay's account-wide figures when available.
-			$limit = $account['limit'];
-			$used  = max( $used, $account['used'] );
-			$scope = ( 'license' === $account['scope'] ) ? 'account' : 'site';
-		}
+		$balance    = self::get_balance();
+		$limit      = $balance['limit'];
+		$used       = $balance['used'];
+		$scope      = $balance['scope'];
 
 		return [
 			'is_premium'    => $is_premium,

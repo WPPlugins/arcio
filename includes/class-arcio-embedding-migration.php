@@ -87,6 +87,11 @@ class Arcio_Embedding_Migration {
 	 * @return void
 	 */
 	public static function maybe_start(): void {
+		if ( ! Arcio_Relay_Client::is_connected() ) {
+			// admin_init will resume a pending migration after reconnection.
+			return;
+		}
+
 		if ( get_option( self::MODEL_OPTION ) === Arcio_Vector_Search::EMBEDDING_MODEL ) {
 			return;
 		}
@@ -140,6 +145,11 @@ class Arcio_Embedding_Migration {
 	 * @return void
 	 */
 	public static function run_batch(): void {
+		if ( ! Arcio_Relay_Client::is_connected() ) {
+			// admin_init will resume a pending migration after reconnection.
+			return;
+		}
+
 		global $wpdb;
 
 		$state = get_option( self::STATE_OPTION );
@@ -177,7 +187,7 @@ class Arcio_Embedding_Migration {
 
 			// A post that is gone, unpublished or password-protected must not
 			// keep an embedding at all (same rule as the save_post hooks).
-			if ( ! $post || 'publish' !== $post->post_status || '' !== $post->post_password ) {
+			if ( ! $post || 'publish' !== $post->post_status || '' !== $post->post_password || ! in_array( $post->post_type, [ 'post', 'page' ], true ) ) {
 				$search->delete_embedding( $post_id );
 				$state['done']++;
 				continue;

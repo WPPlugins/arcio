@@ -7,12 +7,9 @@ class Arcio_Linker {
 	 * Apply a single suggestion by inserting a hyperlink into the source post content.
 	 *
 	 * @param int  $suggestion_id
-	 * @param bool $skip_cap_check Pass true ONLY from background/cron callbacks with
-	 *                             no user context; user-initiated calls must leave
-	 *                             this false so the per-post edit_post check runs.
 	 * @return true|WP_Error
 	 */
-	public function apply_suggestion( int $suggestion_id, bool $skip_cap_check = false ): true|WP_Error {
+	public function apply_suggestion( int $suggestion_id ): true|WP_Error {
 		global $wpdb;
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
@@ -37,12 +34,19 @@ class Arcio_Linker {
 			return new WP_Error( 'post_not_found', __( 'Source post not found.', 'arcio' ) );
 		}
 
-		if ( ! $skip_cap_check && ! wp_doing_cron() && ! current_user_can( 'edit_post', $post->ID ) ) {
+		if ( ! current_user_can( 'edit_post', $post->ID ) ) {
 			return new WP_Error( 'permission_denied', __( 'You do not have permission to edit this post.', 'arcio' ) );
 		}
 
+		if ( 'approved' !== $suggestion->status ) {
+			return new WP_Error( 'approval_required', __( 'Approve this suggestion before applying it.', 'arcio' ) );
+		}
+
 		$target_post = get_post( (int) $suggestion->target_post_id );
-		if ( ! $target_post || 'publish' !== $target_post->post_status ) {
+		if ( ! Arcio_Indexer::is_eligible( $post ) ) {
+			return new WP_Error( 'source_invalid', __( 'The source post is no longer eligible for linking.', 'arcio' ) );
+		}
+		if ( ! Arcio_Indexer::is_eligible( $target_post ) || $post->ID === $target_post->ID ) {
 			return new WP_Error( 'target_invalid', __( 'Target post no longer exists or is not published.', 'arcio' ) );
 		}
 
@@ -52,42 +56,39 @@ class Arcio_Linker {
 		}
 
 		// Ensure the anchor text still exists in the current content (case-insensitive because LLMs occasionally alter casing).
-		if ( false === stripos( $post->post_content, $suggestion->anchor_text ) ) {
+		if ( '' === trim( $suggestion->anchor_text ) ) {
 			return new WP_Error( 'anchor_not_found', __( 'Anchor text no longer exists in post content.', 'arcio' ) );
 		}
 
 		$target_url = get_permalink( (int) $suggestion->target_post_id );
 
-		$verify = $this->verify_insertion_guardrails( $post->post_content, $suggestion->anchor_text, $target_url );
+		$verify = $this->verify_insertion_guardrails( $post->post_content, $suggestion->anchor_text, $target_url, (array) $suggestion );
 		if ( is_wp_error( $verify ) ) {
 			return $verify;
 		}
 
-		$new_content = $this->insert_link_dom( $post->post_content, $suggestion->anchor_text, $target_url );
+		$new_content = $this->insert_link_dom( $post->post_content, $suggestion->anchor_text, $target_url, (array) $suggestion );
 
-		$update_result = wp_update_post(
-			[
-				'ID'           => (int) $suggestion->source_post_id,
-				'post_content' => $new_content,
-			],
-			true
-		);
+		$update_result = $this->save_link_change( $post, $new_content );
 
 		if ( is_wp_error( $update_result ) ) {
 			return $update_result;
 		}
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$wpdb->update(
+		$changed = $wpdb->update(
 			$wpdb->prefix . 'arcio_suggestions',
 			[
 				'status'     => 'applied',
 				'applied_at' => current_time( 'mysql' ),
 			],
-			[ 'id' => $suggestion_id ],
+			[ 'id' => $suggestion_id, 'status' => 'approved' ],
 			[ '%s', '%s' ],
-			[ '%d' ]
+			[ '%d', '%s' ]
 		);
+		if ( 1 !== $changed ) {
+			return new WP_Error( 'history_failed', __( 'The post changed but the suggestion history could not be updated. Review the post before trying again.', 'arcio' ) );
+		}
 
 		return true;
 	}
@@ -100,13 +101,16 @@ class Arcio_Linker {
 	 * @param string $target_url   URL of the intended target.
 	 * @return true|WP_Error       True if safe to insert, WP_Error if blocked.
 	 */
-	public function verify_insertion_guardrails( string $post_content, string $anchor_text, string $target_url ): true|WP_Error {
-		$new_content = $this->insert_link_dom( $post_content, $anchor_text, $target_url );
+	public function verify_insertion_guardrails( string $post_content, string $anchor_text, string $target_url, array $context = [] ): true|WP_Error {
+		if ( preg_match( $this->link_pattern( $anchor_text, $target_url ), $post_content ) ) {
+			return new WP_Error( 'duplicate_link', __( 'This phrase already links to that destination.', 'arcio' ) );
+		}
+		$new_content = $this->insert_link_dom( $post_content, $anchor_text, $target_url, $context );
 
 		if ( $new_content === $post_content ) {
 			return new WP_Error(
-				'insertion_failed',
-				__( 'Could not insert link — anchor may be found inside an existing link or block element.', 'arcio' )
+				'anchor_not_found',
+				__( 'No unambiguous whole phrase remains in editable text. Review the post and analyze it again.', 'arcio' )
 			);
 		}
 
@@ -142,68 +146,132 @@ class Arcio_Linker {
 	}
 
 	/**
-	 * Insert a hyperlink around the first occurrence of $anchor_text in $html.
-	 *
-	 * Uses DOMDocument so the result is well-formed HTML. Only inserts the link
-	 * when the anchor text is found in a plain text node that is not already
-	 * inside a link, heading, code block, or similar element.
-	 *
-	 * @param string $html        Source post HTML.
-	 * @param string $anchor_text Exact text to wrap with a link.
-	 * @param string $url         Target URL.
-	 * @return string Modified HTML, or original HTML unchanged if no insertion was made.
+	 * Only wrap complete phrases in editable text. Never reserialize the rest
+	 * of the HTML or Gutenberg comments. Context can resolve repeated phrases.
 	 */
-	public function insert_link_dom( string $html, string $anchor_text, string $url ): string {
-		$skip_tags = [ 'a', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'code', 'pre', 'script', 'style' ];
-		
-		$parts = preg_split( '/(<[^>]*>)/', $html, -1, PREG_SPLIT_DELIM_CAPTURE );
-		$inside_skip_tag = false;
-		$skip_tag_name   = '';
-		$inserted        = false;
-		$new_html        = '';
+	public function insert_link_dom( string $html, string $anchor_text, string $url, array $context = [] ): string {
+		$anchor = trim( $anchor_text );
+		$href   = esc_url( $url );
+		if ( '' === $anchor || '' === $href || str_contains( $anchor, '<' ) ) {
+			return $html;
+		}
 
-		foreach ( $parts as $part ) {
-			if ( str_starts_with( $part, '<' ) ) {
-				$new_html .= $part;
-				if ( preg_match( '/^<([a-zA-Z0-9]+)[^>]*>$/', $part, $matches ) ) {
-					$tag = strtolower( $matches[1] );
-					if ( in_array( $tag, $skip_tags, true ) && ! $inside_skip_tag ) {
-						$inside_skip_tag = true;
-						$skip_tag_name   = $tag;
-					}
-				} elseif ( preg_match( '/^<\/([a-zA-Z0-9]+)[^>]*>$/', $part, $matches ) ) {
-					$tag = strtolower( $matches[1] );
-					if ( $inside_skip_tag && $tag === $skip_tag_name ) {
-						$inside_skip_tag = false;
-						$skip_tag_name   = '';
+		$word    = '[\p{L}\p{M}\p{N}_]';
+		$pattern = '~' . ( preg_match( '~^' . $word . '~u', $anchor ) ? '(?<!' . $word . ')' : '' )
+			. preg_quote( $anchor, '~' )
+			. ( preg_match( '~' . $word . '$~u', $anchor ) ? '(?!' . $word . ')' : '' ) . '~iu';
+		$blocked = [ 'a', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'code', 'pre', 'script', 'style', 'textarea', 'button', 'select', 'svg', 'math', 'template', 'noscript' ];
+		$parts   = wp_html_split( $html );
+		$stack   = [];
+		$hits    = [];
+		$before  = trim( (string) ( $context['context_before'] ?? '' ) );
+		$after   = trim( (string) ( $context['context_after'] ?? '' ) );
+
+		foreach ( $parts as $index => $part ) {
+			if ( '' === $part ) {
+				continue;
+			}
+			if ( '<' === $part[0] ) {
+				if ( preg_match( '~^<(/?)([a-z][a-z0-9:-]*)\b~i', $part, $tag ) ) {
+					$name = strtolower( $tag[2] );
+					if ( '/' === $tag[1] ) {
+						if ( end( $stack ) === $name ) {
+							array_pop( $stack );
+						}
+					} elseif ( in_array( $name, $blocked, true ) && ! str_ends_with( $part, '/>' ) ) {
+						$stack[] = $name;
 					}
 				}
 				continue;
 			}
-			
-			if ( ! $inserted && ! $inside_skip_tag ) {
-				$pos = stripos( $part, $anchor_text );
-				if ( false !== $pos ) {
-					$a_tag = '<a href="' . esc_url( $url ) . '">' . substr( $part, $pos, strlen( $anchor_text ) ) . '</a>';
-					$part  = substr_replace( $part, $a_tag, $pos, strlen( $anchor_text ) );
-					$inserted = true;
-				}
+			if ( $stack || ! preg_match_all( $pattern, $part, $matches, PREG_OFFSET_CAPTURE ) ) {
+				continue;
 			}
-			$new_html .= $part;
+
+			foreach ( $matches[0] as [ $text, $offset ] ) {
+				$left  = substr( $part, 0, $offset );
+				$right = substr( $part, $offset + strlen( $text ) );
+				// Never change shortcode attributes or the spelling of an entity.
+				if ( preg_match( '~\[[^\]]*$~u', $left ) || preg_match( '~&(?:#x?)?[\w]*$~i', $left ) && preg_match( '~^\w*;~', $right ) ) {
+					continue;
+				}
+				$score = (int) ( '' !== $before && str_ends_with( rtrim( $left ), $before ) )
+					+ (int) ( '' !== $after && str_starts_with( ltrim( $right ), $after ) );
+				$hits[] = [ $index, $offset, $text, $score ];
+			}
 		}
 
-		return $new_html;
+		if ( ! $hits ) {
+			return $html;
+		}
+		usort( $hits, static fn( $a, $b ) => $b[3] <=> $a[3] );
+		if ( isset( $hits[1] ) && $hits[0][3] === $hits[1][3] ) {
+			return $html;
+		}
+		[ $index, $offset, $text ] = $hits[0];
+		$link = '<a href="' . $href . '">' . $text . '</a>';
+		$parts[ $index ] = substr_replace( $parts[ $index ], $link, $offset, strlen( $text ) );
+		return implode( '', $parts );
+	}
+
+	/**
+	 * Let WordPress create revisions and run its filters. If content_save_pre
+	 * (including KSES) would alter other text, veto the save before the write.
+	 * Restrict the check to this one post so revisions still work normally.
+	 */
+	private function save_link_change( WP_Post $post, string $content ): true|WP_Error {
+		if ( function_exists( 'wp_check_post_lock' ) && wp_check_post_lock( $post->ID ) ) {
+			return new WP_Error( 'editing', __( 'Another user is editing this post. Try again after they finish.', 'arcio' ) );
+		}
+		$blocked = false;
+		$guard   = static function ( $empty, $values ) use ( $post, $content, &$blocked ) {
+			if ( (int) ( $values['ID'] ?? 0 ) !== $post->ID ) {
+				return $empty;
+			}
+			foreach ( [ 'post_content' => $content, 'post_title' => $post->post_title, 'post_excerpt' => $post->post_excerpt ] as $field => $expected ) {
+				if ( wp_unslash( $values[ $field ] ?? '' ) !== $expected ) {
+					$blocked = true;
+					return true;
+				}
+			}
+			return $empty;
+		};
+		add_filter( 'wp_insert_post_empty_content', $guard, PHP_INT_MAX, 2 );
+		try {
+			$updated = wp_update_post(
+				[
+					'ID'           => $post->ID,
+					'post_content' => wp_slash( $content ),
+				],
+				true
+			);
+		} finally {
+			remove_filter( 'wp_insert_post_empty_content', $guard, PHP_INT_MAX );
+		}
+		if ( $blocked ) {
+			return new WP_Error( 'edit_filtered', __( 'WordPress would change other content during this save. No link edit was made. Review the post in the editor.', 'arcio' ) );
+		}
+		if ( is_wp_error( $updated ) ) {
+			return $updated;
+		}
+		if ( ! $updated || get_post_field( 'post_content', $post->ID, 'raw' ) !== $content ) {
+			return new WP_Error( 'edit_unverified', __( 'The saved post differs from the requested edit. Check the post and its revisions before trying again.', 'arcio' ) );
+		}
+		return true;
+	}
+
+	/** Match only the plain anchor Arcio writes, preserving case and any surrounding edits. */
+	private function link_pattern( string $anchor, string $url ): string {
+		return '~<a href="' . preg_quote( esc_url( $url ), '~' ) . '">((?i:' . preg_quote( trim( $anchor ), '~' ) . '))</a>~u';
 	}
 
 	/**
 	 * Revert an applied suggestion by removing the inserted hyperlink from post content.
 	 *
 	 * @param int  $suggestion_id
-	 * @param bool $skip_cap_check Pass true ONLY from background/cron callbacks with
-	 *                             no user context.
 	 * @return true|WP_Error
 	 */
-	public function revert_suggestion( int $suggestion_id, bool $skip_cap_check = false ): true|WP_Error {
+	public function revert_suggestion( int $suggestion_id ): true|WP_Error {
 		global $wpdb;
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
@@ -228,7 +296,7 @@ class Arcio_Linker {
 			return new WP_Error( 'post_not_found', __( 'Source post not found.', 'arcio' ) );
 		}
 
-		if ( ! $skip_cap_check && ! wp_doing_cron() && ! current_user_can( 'edit_post', $post->ID ) ) {
+		if ( ! current_user_can( 'edit_post', $post->ID ) ) {
 			return new WP_Error( 'permission_denied', __( 'You do not have permission to edit this post.', 'arcio' ) );
 		}
 
@@ -236,39 +304,37 @@ class Arcio_Linker {
 			? $suggestion->target_url
 			: get_permalink( (int) $suggestion->target_post_id );
 
-		$anchor_text = $suggestion->anchor_text;
-
-		$escaped_url    = preg_quote( esc_url( $target_url ), '/' );
-		$escaped_anchor = preg_quote( $anchor_text, '/' );
-		// Use a capture group so we can preserve the exact original casing of the anchor text during revert.
-		$pattern        = '/<a\s[^>]*href=["\']' . $escaped_url . '["\'][^>]*>\s*(' . $escaped_anchor . ')\s*<\/a>/is';
-
+		if ( ! $target_url ) {
+			return new WP_Error( 'revert_failed', __( 'The original destination is unavailable. Check the post revision.', 'arcio' ) );
+		}
+		$pattern = $this->link_pattern( $suggestion->anchor_text, $target_url );
+		if ( 1 !== preg_match_all( $pattern, $post->post_content ) ) {
+			return new WP_Error( 'revert_failed', __( 'The applied link changed or appears more than once. Review it manually before reverting.', 'arcio' ) );
+		}
 		$new_content = preg_replace( $pattern, '$1', $post->post_content, 1 );
 
-		if ( $new_content === $post->post_content ) {
+		if ( ! is_string( $new_content ) || $new_content === $post->post_content
+			|| $this->insert_link_dom( $new_content, $suggestion->anchor_text, $target_url, (array) $suggestion ) !== $post->post_content ) {
 			return new WP_Error( 'revert_failed', __( 'Could not find the link to revert.', 'arcio' ) );
 		}
 
-		$update_result = wp_update_post(
-			[
-				'ID'           => (int) $suggestion->source_post_id,
-				'post_content' => $new_content,
-			],
-			true
-		);
+		$update_result = $this->save_link_change( $post, $new_content );
 
 		if ( is_wp_error( $update_result ) ) {
 			return $update_result;
 		}
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$wpdb->update(
+		$changed = $wpdb->update(
 			$wpdb->prefix . 'arcio_suggestions',
-			[ 'status' => 'approved' ],
-			[ 'id' => $suggestion_id ],
-			[ '%s' ],
-			[ '%d' ]
+			[ 'status' => 'approved', 'applied_at' => null ],
+			[ 'id' => $suggestion_id, 'status' => 'applied' ],
+			[ '%s', '%s' ],
+			[ '%d', '%s' ]
 		);
+		if ( 1 !== $changed ) {
+			return new WP_Error( 'history_failed', __( 'The post changed but the suggestion history could not be updated. Review the post before trying again.', 'arcio' ) );
+		}
 
 		return true;
 	}

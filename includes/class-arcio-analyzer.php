@@ -56,27 +56,15 @@ class Arcio_Analyzer {
 			return new WP_Error( 'post_not_found', __( 'Post not found.', 'arcio' ) );
 		}
 
-		if ( 'publish' !== $post->post_status ) {
-			return new WP_Error( 'post_not_published', __( 'Post is not published.', 'arcio' ) );
+		if ( ! $post_id || ! Arcio_Indexer::is_eligible( $post ) ) {
+			return new WP_Error( 'post_not_published', __( 'Select a public, published post of an enabled type.', 'arcio' ) );
 		}
 
-		// Gate on index coverage — refuse to guess from titles alone.
-		$indexer     = new Arcio_Indexer();
-		$indexed_ids = array_diff( $indexer->get_all_indexed_post_ids(), [ $post_id ] );
-
-		if ( empty( $indexed_ids ) ) {
-			$all_indexed = $indexer->get_all_indexed_post_ids();
-
-			if ( empty( $all_indexed ) ) {
-				$message = __( 'No posts have been indexed yet. Please go to Arcio → Post Index and index your content before running analysis.', 'arcio' );
-			} else {
-				$message = __( 'This is the only indexed post on your site. Analysis needs at least one other indexed post to suggest link targets. Process or index more posts first.', 'arcio' );
-			}
-
-			return new WP_Error( 'no_index', $message );
+		$indexer = new Arcio_Indexer();
+		if ( ! $indexer->has_target( $post_id ) ) {
+			return new WP_Error( 'no_index', __( 'Select at least two related published posts in Arcio → Process Posts.', 'arcio' ) );
 		}
 
-		// Fetch the source post's own index entry for reader context in Pass 2.
 		$source_index = $indexer->get_index_entry( $post_id );
 
 		// Prepare source content: strip shortcodes, remove existing links.
@@ -124,12 +112,16 @@ class Arcio_Analyzer {
 
 			$result = $this->pass2_select_target( $opportunity, $post_id, $source_index );
 
+			if ( is_wp_error( $result ) ) {
+				return $result;
+			}
+
 			if ( $result !== null ) {
 				$linker   = new Arcio_Linker();
-				$is_valid = $linker->verify_insertion_guardrails( $post->post_content, $result['anchor_text'], $result['target_url'] );
+				$is_valid = $linker->verify_insertion_guardrails( $post->post_content, $result['anchor_text'], $result['target_url'], $result );
 
 				if ( is_wp_error( $is_valid ) ) {
-					Arcio_Logger::log( "Pass 2 Dropped Suggestion: {$result['anchor_text']}", $is_valid->get_error_message() );
+					Arcio_Logger::log( "Pass 2 dropped a suggestion for post {$post_id}", $is_valid->get_error_message() );
 					continue;
 				}
 
@@ -148,26 +140,19 @@ class Arcio_Analyzer {
 
 		if ( empty( $suggestions ) && ! empty( $opportunities ) ) {
 			$result['notice'] = __(
-				'Found linking opportunities but no indexed posts matched with sufficient confidence. This improves as more posts are indexed.', 'arcio'
+				'Analysis complete. No link met the relevance and placement checks. Try processing more related posts.', 'arcio'
 			);
 		}
 
 		return $result;
 	}
 
-	/**
-	 * Persist suggestions to the database.
-	 *
-	 * @param array  $suggestions
-	 * @param int    $source_post_id
-	 * @param string $model
-	 * @return int Number of rows inserted.
-	 */
-	public function save_suggestions( array $suggestions, int $source_post_id, string $model ): int {
+	/** @return int[]|WP_Error IDs created by this run, excluding older suggestions. */
+	public function save_suggestions( array $suggestions, int $source_post_id, string $model ): array|WP_Error {
 		global $wpdb;
 
 		$table = $wpdb->prefix . 'arcio_suggestions';
-		$count = 0;
+		$ids   = [];
 
 		foreach ( $suggestions as $suggestion ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
@@ -203,12 +188,18 @@ class Arcio_Analyzer {
 				[ '%d', '%d', '%s', '%s', '%s', '%d', '%f', '%s', '%s', '%s' ]
 			);
 
-			if ( false !== $result ) {
-				$count++;
+			if ( false === $result ) {
+				// A retry must not inherit a partially saved batch.
+				foreach ( $ids as $id ) {
+					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+					$wpdb->delete( $table, [ 'id' => $id, 'status' => 'pending' ], [ '%d', '%s' ] );
+				}
+				return new WP_Error( 'save_failed', __( 'Could not save suggestions. Please retry this post.', 'arcio' ) );
 			}
+			$ids[] = (int) $wpdb->insert_id;
 		}
 
-		return $count;
+		return $ids;
 	}
 
 	// -----------------------------------------------------------------------
@@ -268,56 +259,45 @@ class Arcio_Analyzer {
 		return $this->parse_opportunities_json( $json );
 	}
 
-	/**
-	 * Parse and lightly validate the Pass-1 JSON response.
-	 *
-	 * @param string $json
-	 * @return array
-	 */
-	private function parse_opportunities_json( string $json ): array {
-		$json  = trim( $json );
-		$items = json_decode( $json, true );
-
-		if ( ! is_array( $items ) ) {
-			if ( preg_match( '/\[.*\]/s', $json, $matches ) ) {
-				$items = json_decode( $matches[0], true );
-			}
+	/** Accept only a complete JSON value, optionally in a Markdown code fence. */
+	private function decode_reply( string $json ): mixed {
+		$json = trim( $json );
+		if ( preg_match( '/^```(?:json)?\s*(.*?)\s*```$/isD', $json, $matches ) ) {
+			$json = $matches[1];
 		}
+		return json_decode( $json );
+	}
 
-		if ( ! is_array( $items ) ) {
-			return [];
+	private function invalid_reply(): WP_Error {
+		return new WP_Error( 'invalid_analysis', __( 'The AI returned an incomplete or invalid result. Retry this post.', 'arcio' ) );
+	}
+
+	private function parse_opportunities_json( string $json ): array|WP_Error {
+		$items = $this->decode_reply( $json );
+		if ( ! is_array( $items ) || count( $items ) > $this->max_suggestions ) {
+			return $this->invalid_reply();
 		}
 
 		$valid = [];
-
 		foreach ( $items as $item ) {
-			if ( ! is_array( $item ) ) {
-				continue;
-			}
-
-			if ( empty( $item['anchor_text'] ) || ! is_string( $item['anchor_text'] ) ) {
-				continue;
-			}
-
-			if ( empty( $item['topic_needed'] ) ) {
-				continue;
+			if ( ! is_object( $item ) || ! is_string( $item->anchor_text ?? null ) || '' === trim( $item->anchor_text )
+				|| mb_strlen( $item->anchor_text ) > 500 || str_contains( $item->anchor_text, '<' )
+				|| ! is_string( $item->topic_needed ?? null ) || '' === trim( sanitize_text_field( $item->topic_needed ) )
+				|| ! is_string( $item->context_before ?? '' ) || ! is_string( $item->context_after ?? '' )
+				|| ! is_int( $item->paragraph_index ?? 0 ) ) {
+				return $this->invalid_reply();
 			}
 
 			$valid[] = [
-				'anchor_text'     => $item['anchor_text'],
-				'topic_needed'    => sanitize_text_field( (string) $item['topic_needed'] ),
-				'paragraph_index' => max( 0, (int) ( $item['paragraph_index'] ?? 0 ) ),
-				'context_before'  => substr( (string) ( $item['context_before'] ?? '' ), 0, 60 ),
-				'context_after'   => substr( (string) ( $item['context_after']  ?? '' ), 0, 60 ),
+				'anchor_text'     => trim( $item->anchor_text ),
+				'topic_needed'    => sanitize_text_field( $item->topic_needed ),
+				'paragraph_index' => max( 0, $item->paragraph_index ?? 0 ),
+				'context_before'  => mb_substr( $item->context_before ?? '', -60 ),
+				'context_after'   => mb_substr( $item->context_after ?? '', 0, 60 ),
 			];
 		}
-
 		return $valid;
 	}
-
-	// -----------------------------------------------------------------------
-	// Pass 2 — Target selection
-	// -----------------------------------------------------------------------
 
 	/**
 	 * Select the best target post for one linking opportunity.
@@ -332,9 +312,9 @@ class Arcio_Analyzer {
 	 * @param array       $opportunity    Single item from parse_opportunities_json() + paragraph_context.
 	 * @param int         $source_post_id
 	 * @param object|null $source_index   Index entry for the source post (may be null if not yet indexed).
-	 * @return array|null
+	 * @return array|WP_Error|null
 	 */
-	private function pass2_select_target( array $opportunity, int $source_post_id, ?object $source_index ): ?array {
+	private function pass2_select_target( array $opportunity, int $source_post_id, ?object $source_index ): array|WP_Error|null {
 		$indexer    = new Arcio_Indexer();
 		$candidates = $indexer->get_candidate_posts(
 			$opportunity['topic_needed'],
@@ -352,7 +332,7 @@ class Arcio_Analyzer {
 		foreach ( $candidates as $candidate ) {
 			$post = get_post( (int) $candidate->post_id );
 
-			if ( ! $post || 'publish' !== $post->post_status ) {
+			if ( ! Arcio_Indexer::is_eligible( $post ) ) {
 				continue;
 			}
 
@@ -430,7 +410,7 @@ class Arcio_Analyzer {
 		$response = $this->openrouter->chat_completion( $messages, $this->model, 500 );
 
 		if ( is_wp_error( $response ) ) {
-			return null;
+			return $response;
 		}
 
 		$json = $response['choices'][0]['message']['content'] ?? '';
@@ -438,66 +418,37 @@ class Arcio_Analyzer {
 		return $this->parse_target_selection( $json, $opportunity, $candidates );
 	}
 
-	/**
-	 * Parse and validate the Pass-2 JSON response, then apply structural
-	 * confidence blending before threshold filtering.
-	 *
-	 * @param string   $json
-	 * @param array    $opportunity The opportunity that triggered this pass.
-	 * @param object[] $candidates  The candidate rows from the index (for structural scoring).
-	 * @return array|null
-	 */
-	private function parse_target_selection( string $json, array $opportunity, array $candidates ): ?array {
-		$json = trim( $json );
-		$data = json_decode( $json, true );
-
-		if ( ! is_array( $data ) ) {
-			if ( preg_match( '/\{.*\}/s', $json, $matches ) ) {
-				$data = json_decode( $matches[0], true );
-			}
+	/** Only an explicit null or a low relevance score is a valid no-match response. */
+	private function parse_target_selection( string $json, array $opportunity, array $candidates ): array|WP_Error|null {
+		$reply = $this->decode_reply( $json );
+		if ( ! is_object( $reply ) || ! property_exists( $reply, 'target_post_id' ) ) {
+			return $this->invalid_reply();
 		}
-
-		if ( ! is_array( $data ) || empty( $data['target_post_id'] ) ) {
+		if ( null === $reply->target_post_id ) {
 			return null;
 		}
 
-		$target_post_id = (int) $data['target_post_id'];
-
-		if ( $target_post_id <= 0 ) {
-			return null;
+		$data = (array) $reply;
+		if ( ! is_int( $data['target_post_id'] ) || $data['target_post_id'] <= 0
+			|| ! is_numeric( $data['confidence'] ?? null ) || $data['confidence'] < 0 || $data['confidence'] > 1
+			|| ! is_string( $data['reason'] ?? '' ) ) {
+			return $this->invalid_reply();
 		}
-
-		// Verify the target post still exists and is published.
-		$target_post = get_post( $target_post_id );
-
-		if ( ! $target_post || 'publish' !== $target_post->post_status ) {
-			return null;
-		}
-
-		// Ignore any LLM-supplied URL entirely — the site's own permalink is
-		// authoritative (a prefix check on home_url() could be defeated by
-		// lookalike hosts such as example.com.attacker.tld).
-		$target_url = get_permalink( $target_post_id );
-
-		$llm_confidence = isset( $data['confidence'] ) ? (float) $data['confidence'] : 0.0;
-		$llm_confidence = max( 0.0, min( 1.0, $llm_confidence ) );
-
-		// Find the target's index entry from the candidates array (no extra DB query).
-		$target_index = null;
-
+		$target_post_id = $data['target_post_id'];
+		$target_index   = null;
 		foreach ( $candidates as $candidate ) {
 			if ( (int) $candidate->post_id === $target_post_id ) {
 				$target_index = $candidate;
 				break;
 			}
 		}
+		if ( ! $target_index || ! Arcio_Indexer::is_eligible( get_post( $target_post_id ) ) ) {
+			return $this->invalid_reply();
+		}
+		$target_url       = get_permalink( $target_post_id );
+		$llm_confidence   = (float) $data['confidence'];
+		$structural_score = $this->compute_structural_score( $opportunity['topic_needed'], $target_index );
 
-		// Compute structural keyword overlap score (40% weight).
-		$structural_score = $target_index
-			? $this->compute_structural_score( $opportunity['topic_needed'], $target_index )
-			: 0.5; // Neutral fallback if index entry not found in candidates.
-
-		// Blended confidence: LLM 60%, structural 40%.
 		$blended_confidence = round( ( $llm_confidence * 0.6 ) + ( $structural_score * 0.4 ), 4 );
 
 		if ( $blended_confidence < $this->confidence_threshold ) {

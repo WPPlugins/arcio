@@ -123,6 +123,10 @@ class Arcio_Vector_Search {
 			return;
 		}
 
+		if ( ! Arcio_Relay_Client::is_connected() ) {
+			return;
+		}
+
 		// Schedule a one-off cron event to embed this post.
 		// Using schedule_single_event means it fires as soon as WP-Cron next runs
 		// (typically on the next page load) rather than blocking the current request.
@@ -138,6 +142,9 @@ class Arcio_Vector_Search {
 	 * @return void
 	 */
 	public static function on_async_embed_post( int $post_id ): void {
+		if ( ! Arcio_Relay_Client::is_connected() ) {
+			return;
+		}
 		$instance = new self();
 		$result   = $instance->store_embedding( $post_id );
 
@@ -256,6 +263,11 @@ class Arcio_Vector_Search {
 
 		if ( ! $post ) {
 			return new \WP_Error( 'post_not_found', "Post {$post_id} not found." );
+		}
+
+		// A post can change status between save_post and the delayed cron job.
+		if ( ! $post_id || 'publish' !== $post->post_status || ! in_array( $post->post_type, [ 'post', 'page' ], true ) ) {
+			return new \WP_Error( 'post_unpublished', __( 'Only published posts and pages can be embedded.', 'arcio' ) );
 		}
 
 		// Never build embed text for password-protected posts — this guard sits

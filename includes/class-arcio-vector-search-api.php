@@ -24,7 +24,7 @@ defined( 'ABSPATH' ) || exit;
 class Arcio_Vector_Search_API {
 
 	/** REST API namespace. */
-	const NAMESPACE = 'arcio/v1';
+	const REST_NAMESPACE = 'arcio/v1';
 
 	/**
 	 * Register WP REST API routes.
@@ -33,14 +33,14 @@ class Arcio_Vector_Search_API {
 	 * @return void
 	 */
 	public function register_routes(): void {
-		register_rest_route( self::NAMESPACE, '/search', [
+		register_rest_route( self::REST_NAMESPACE, '/search', [
 			'methods'             => \WP_REST_Server::CREATABLE,
 			'callback'            => [ $this, 'handle_search' ],
 			'permission_callback' => [ $this, 'check_permission' ],
 			'args'                => $this->get_endpoint_args(),
 		] );
 
-		register_rest_route( self::NAMESPACE, '/stats', [
+		register_rest_route( self::REST_NAMESPACE, '/stats', [
 			'methods'             => \WP_REST_Server::READABLE,
 			'callback'            => [ $this, 'handle_stats' ],
 			'permission_callback' => [ $this, 'check_permission' ],

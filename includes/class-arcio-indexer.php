@@ -30,31 +30,21 @@ class Arcio_Indexer {
 	// Public API
 	// -----------------------------------------------------------------------
 
-	/**
-	 * Index a single post — send full content to LLM, store structured result.
-	 *
-	 * @param int $post_id
-	 * @return true|WP_Error
-	 */
-	public function index_post( int $post_id, bool $charge_credit = true ): true|WP_Error {
-		if ( $charge_credit && ! Arcio_Usage::claim_quota() ) {
-			return new WP_Error(
-				'arcio_monthly_limit_reached',
-				sprintf(
-					/* translators: %d: monthly analysis limit */
-					__( 'Monthly limit of %d analyses reached. Upgrade your plan for more analyses, or wait until the count resets next month.', 'arcio' ),
-					Arcio_Usage::FREE_MONTHLY_LIMIT
-				)
-			);
-		}
+	/** Only user-enabled public content can be sent for indexing or analysis. */
+	public static function is_eligible( ?WP_Post $post ): bool {
+		return $post && 'publish' === $post->post_status && '' === $post->post_password
+			&& in_array( $post->post_type, arcio_get_post_types(), true );
+	}
 
+	/** Prepare a summary only. Indexing is separate from metered analysis. */
+	public function index_post( int $post_id ): true|WP_Error {
 		$post = get_post( $post_id );
 
 		if ( ! $post ) {
 			return new WP_Error( 'post_not_found', __( 'Post not found.', 'arcio' ) );
 		}
 
-		if ( 'publish' !== $post->post_status ) {
+		if ( ! $post_id || ! self::is_eligible( $post ) ) {
 			return new WP_Error( 'not_published', __( 'Post is not published.', 'arcio' ) );
 		}
 
@@ -72,7 +62,7 @@ class Arcio_Indexer {
 		$title = get_the_title( $post );
 		Arcio_Logger::log(
 			"Indexer: Processing post $post_id",
-			sprintf( 'Title: "%s" | Model: %s | Content length: %s words', $title, $this->model, count( $words ) )
+			sprintf( 'Model: %s | Content length: %s words', $this->model, count( $words ) )
 		);
 
 		$messages = $this->build_index_prompt( $content, $title );
@@ -83,7 +73,6 @@ class Arcio_Indexer {
 				"Indexer: FAILED post $post_id",
 				sprintf( 'Error: [%s] %s', $response->get_error_code(), $response->get_error_message() )
 			);
-			if ( $charge_credit ) { Arcio_Usage::refund_quota(); }
 			return $response;
 		}
 
@@ -93,9 +82,8 @@ class Arcio_Indexer {
 		if ( is_wp_error( $data ) ) {
 			Arcio_Logger::log(
 				"Indexer: Parse FAILED post $post_id",
-				sprintf( 'Error: %s | Raw JSON: %s', $data->get_error_message(), substr( $json, 0, 500 ) )
+				$data->get_error_message()
 			);
-			if ( $charge_credit ) { Arcio_Usage::refund_quota(); }
 			return $data;
 		}
 
@@ -107,14 +95,7 @@ class Arcio_Indexer {
 			sprintf( 'Topics: %d | Entities: %d | Questions: %d', $topic_count, $entity_count, $question_count )
 		);
 
-		$result = $this->save_index_entry( $post_id, $data, $post->post_modified );
-
-		if ( is_wp_error( $result ) && $charge_credit ) {
-			// Database failure, refund the pre-claimed credit.
-			Arcio_Usage::refund_quota();
-		}
-
-		return $result;
+		return $this->save_index_entry( $post_id, $data, $post->post_modified );
 	}
 
 	/**
@@ -238,12 +219,33 @@ class Arcio_Indexer {
 	 */
 	public function get_all_indexed_post_ids(): array {
 		global $wpdb;
+		$types = arcio_get_post_types();
+		if ( ! $types ) {
+			return [];
+		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Live index membership can change during an analysis.
+		return array_map( 'intval', (array) $wpdb->get_col( $wpdb->prepare(
+			"SELECT i.post_id FROM {$wpdb->prefix}arcio_post_index i JOIN {$wpdb->posts} p ON p.ID = i.post_id
+			WHERE p.post_status = %s AND p.post_password = '' AND p.post_type IN (" . implode( ',', array_fill( 0, count( $types ), '%s' ) ) . ")",
+			array_merge( [ 'publish' ], $types )
+		) ) );
+	}
 
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		return array_map( 'intval', (array) $wpdb->get_col(
-			"SELECT post_id FROM `{$this->table}`" // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+	/** A single check without loading the entire site index. */
+	public function has_target( int $source_id ): bool {
+		global $wpdb;
+		$types = arcio_get_post_types();
+		if ( ! $types ) {
+			return false;
+		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Live index membership can change during an analysis.
+		return (bool) $wpdb->get_var( $wpdb->prepare(
+			"SELECT 1 FROM {$wpdb->prefix}arcio_post_index i JOIN {$wpdb->posts} p ON p.ID = i.post_id
+			WHERE i.post_id <> %d AND p.post_status = %s AND p.post_password = '' AND p.post_type IN (" . implode( ',', array_fill( 0, count( $types ), '%s' ) ) . ") LIMIT 1",
+			array_merge( [ $source_id, 'publish' ], $types )
 		) );
 	}
+
 	/**
 	 * Find candidate posts from the index whose content is topically related
 	 * to $topic_needed, excluding $exclude_post_id.
@@ -259,13 +261,20 @@ class Arcio_Indexer {
 		global $wpdb;
 
 		$terms = $this->extract_search_terms( $topic_needed );
+		$types = arcio_get_post_types();
+		if ( ! $types ) {
+			return [];
+		}
+		$format = implode( ',', array_fill( 0, count( $types ), '%s' ) );
+		$select = "SELECT i.* FROM {$this->table} i JOIN {$wpdb->posts} p ON p.ID = i.post_id
+			WHERE i.post_id <> %d AND p.post_status = 'publish' AND p.post_password = '' AND p.post_type IN ($format)";
 
 		if ( empty( $terms ) ) {
 			// No meaningful terms — fall back to returning all indexed posts.
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 			return (array) $wpdb->get_results(
 				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-				$wpdb->prepare( "SELECT * FROM `{$this->table}` WHERE post_id != %d LIMIT %d", $exclude_post_id, $limit )
+				$wpdb->prepare( "$select LIMIT %d", array_merge( [ $exclude_post_id ], $types, [ $limit ] ) )
 			);
 		}
 		// Build OR conditions across all three searchable columns.
@@ -281,7 +290,7 @@ class Arcio_Indexer {
 			$args[]        = $like;
 		}
 
-		$args[] = $exclude_post_id;
+		$args = array_merge( [ $exclude_post_id ], $types, $args );
 		$args[] = $limit;
 
 		$where = implode( ' OR ', $conditions );
@@ -292,7 +301,7 @@ class Arcio_Indexer {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
 			$wpdb->prepare(
 				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-				"SELECT * FROM `{$this->table}` WHERE ({$where}) AND post_id != %d LIMIT %d",
+				"$select AND ({$where}) LIMIT %d",
 				$args
 			)
 		);
@@ -366,16 +375,23 @@ class Arcio_Indexer {
 	 */
 	private function parse_index_response( string $json ): array|WP_Error {
 		$json = trim( $json );
-		$data = json_decode( $json, true );
-
-		if ( ! is_array( $data ) ) {
-			if ( preg_match( '/\{.*\}/s', $json, $matches ) ) {
-				$data = json_decode( $matches[0], true );
-			}
+		if ( preg_match( '/^```(?:json)?\s*(.*?)\s*```$/isD', $json, $matches ) ) {
+			$json = $matches[1];
+		}
+		$reply = json_decode( $json );
+		if ( ! is_object( $reply ) || ! is_string( $reply->summary ?? null ) ) {
+			return new WP_Error( 'parse_failed', __( 'The service did not return a usable summary. Please retry indexing.', 'arcio' ) );
 		}
 
-		if ( ! is_array( $data ) ) {
-			return new WP_Error( 'parse_failed', __( 'Could not parse LLM index response.', 'arcio' ) );
+		$data    = (array) $reply;
+		$summary = sanitize_textarea_field( $data['summary'] );
+		if ( '' === trim( $summary ) || ! is_string( $data['intent'] ?? 'informational' ) ) {
+			return new WP_Error( 'arcio_invalid_index', __( 'The summary was incomplete. Please retry indexing.', 'arcio' ) );
+		}
+		foreach ( [ 'topics', 'key_entities', 'questions_answered' ] as $field ) {
+			if ( array_key_exists( $field, $data ) && ( ! is_array( $data[ $field ] ) || array_filter( $data[ $field ], static fn( $item ) => ! is_string( $item ) ) ) ) {
+				return new WP_Error( 'arcio_invalid_index', __( 'The summary was incomplete. Please retry indexing.', 'arcio' ) );
+			}
 		}
 
 		$topics             = array_map( 'sanitize_text_field', (array) ( $data['topics'] ?? [] ) );
@@ -388,7 +404,7 @@ class Arcio_Indexer {
 			: 'informational';
 
 		return [
-			'summary'            => sanitize_textarea_field( $data['summary'] ?? '' ),
+			'summary'            => $summary,
 			'topics'             => wp_json_encode( $topics ),
 			'intent'             => $intent,
 			'key_entities'       => wp_json_encode( $key_entities ),
@@ -421,9 +437,9 @@ class Arcio_Indexer {
 		$formats = [ '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s' ];
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-		$existing = $wpdb->get_var(
+		$existing = $wpdb->get_row(
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-			$wpdb->prepare( "SELECT post_id FROM `{$this->table}` WHERE post_id = %d", $post_id )
+			$wpdb->prepare( "SELECT post_id, post_modified FROM `{$this->table}` WHERE post_id = %d", $post_id )
 		);
 		if ( $existing ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
@@ -443,6 +459,10 @@ class Arcio_Indexer {
 			return new WP_Error( 'db_error', __( 'Failed to save index entry.', 'arcio' ) );
 		}
 
+		if ( ! $existing || $existing->post_modified !== $post_modified ) {
+			// A refreshed summary alone must not mark changed content as analyzed.
+			delete_post_meta( $post_id, '_arcio_analyzed' );
+		}
 		return true;
 	}
 
@@ -456,6 +476,7 @@ class Arcio_Indexer {
 
 		$query = new WP_Query( [
 			'post_status'    => 'publish',
+			'has_password'   => false,
 			'post_type'      => $post_types,
 			'posts_per_page' => -1,
 			'fields'         => 'ids',

@@ -13,7 +13,7 @@ defined( 'ABSPATH' ) || exit;
  * Cleans up scheduled cron events and transients when the plugin is deactivated.
  * Plugin options and database tables are intentionally preserved so that data
  * survives a deactivate/reactivate cycle.  Full cleanup is handled by
- * uninstall.php.
+ * arcio_uninstall_cleanup() after the Freemius uninstall hook.
  */
 class Arcio_Deactivator {
 
@@ -37,26 +37,13 @@ class Arcio_Deactivator {
 	 * @return void
 	 */
 	private static function clear_cron_events() {
-		$hooks = array( 'arcio_daily_cleanup', 'arcio_embedding_migration_batch' );
-
-		// The embedding migration may be queued in Action Scheduler instead.
-		// It resumes from its saved state on reactivation.
-		if ( function_exists( 'as_unschedule_all_actions' ) ) {
-			as_unschedule_all_actions( 'arcio_embedding_migration_batch', array(), 'arcio' );
-		}
-
+		$hooks = [ 'arcio_daily_cleanup', 'arcio_embedding_migration_batch', 'arcio_async_embed_post', 'arcio_index_post', 'arcio_analyze_post' ];
 		foreach ( $hooks as $hook ) {
-			$timestamp = wp_next_scheduled( $hook );
-
-			// wp_next_scheduled() returns false when no event is scheduled,
-			// or the Unix timestamp of the next event otherwise.
-			while ( false !== $timestamp ) {
-				wp_unschedule_event( $timestamp, $hook );
-				$timestamp = wp_next_scheduled( $hook );
-			}
-
-			// Unschedule every occurrence of the hook regardless of arguments.
+			// Clear events with and without post IDs. Do not loop on a failed unschedule.
 			wp_unschedule_hook( $hook );
+			if ( function_exists( 'as_unschedule_all_actions' ) ) {
+				as_unschedule_all_actions( $hook, [], 'arcio' );
+			}
 		}
 	}
 

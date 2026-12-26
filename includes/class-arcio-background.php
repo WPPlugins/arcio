@@ -21,13 +21,17 @@ class Arcio_Background {
 	public function cleanup_old_suggestions(): void {
 		global $wpdb;
 
-		// Prune applied and rejected suggestions older than 90 days.
-		// Pending status suggestions are kept as they need review.
+		// A newly applied link may have waited months for approval. Keep its
+		// Revert action available for 90 days from the actual edit.
+		$cutoff = wp_date( 'Y-m-d H:i:s', time() - 90 * DAY_IN_SECONDS );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$wpdb->query(
 			$wpdb->prepare(
-				"DELETE FROM `{$wpdb->prefix}arcio_suggestions` WHERE status IN ('applied', 'rejected') AND created_at < DATE_SUB(NOW(), INTERVAL %d DAY)", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-				90
+				"DELETE FROM {$wpdb->prefix}arcio_suggestions
+				 WHERE (status = 'applied' AND COALESCE(applied_at, created_at) < %s)
+				    OR (status = 'rejected' AND created_at < %s)",
+				$cutoff,
+				$cutoff
 			)
 		);
 	}
@@ -111,7 +115,7 @@ class Arcio_Background {
 	 * @param int $post_id Post ID.
 	 */
 	public function background_analyze_post( int $post_id ): void {
-		$result = $this->analyze_single_post( $post_id );
+		$result = $this->process_single_post( $post_id );
 
 		if ( is_wp_error( $result ) ) {
 			Arcio_Logger::log(
@@ -164,184 +168,90 @@ class Arcio_Background {
 	}
 
 	/**
-	 * Unified pipeline: index (if needed) then analyze a single post.
-	 *
-	 * This is the primary entry point for the Process Posts page.
-	 * Staleness detection runs silently — the user just clicks "Process".
-	 * Returns an array with pipeline metadata on success, or WP_Error on failure.
-	 *
-	 * @param int $post_id
-	 * @return array|WP_Error {
-	 *     @type bool   indexed      Whether indexing ran this time.
-	 *     @type int    suggestions  Number of new suggestions created.
-	 * }
+	 * Prepare one public source. Indexing by itself never reserves an analysis.
+	 * The browser prepares the entire selection before calling this method.
 	 */
-	public function process_single_post( int $post_id ) {
-		// ---------------------------------------------------------------------------
-		// Free-plan quota enforcement for the whole process run.
-		// pre-claim the quota for the pipeline.
-		// ---------------------------------------------------------------------------
-		if ( ! Arcio_Usage::claim_quota() ) {
-			return new WP_Error(
-				'arcio_monthly_limit_reached',
-				sprintf(
-					/* translators: %d: monthly analysis limit */
-					__( 'Monthly limit of %d analyses reached. Upgrade your plan for more analyses, or wait until the count resets next month.', 'arcio' ),
-					Arcio_Usage::FREE_MONTHLY_LIMIT
-				)
-			);
+	public function process_single_post( int $post_id ): array|WP_Error {
+		$indexer = new Arcio_Indexer();
+		$post    = get_post( $post_id );
+		if ( ! $post_id || ! Arcio_Indexer::is_eligible( $post ) ) {
+			return new WP_Error( 'not_published', __( 'Select a public, published post of an enabled type.', 'arcio' ) );
 		}
 
-		$was_indexed = false;
-		$charged     = true; // We claimed it upfront
-		$indexer     = new Arcio_Indexer();
-
-		// Auto-index if the post has never been indexed or is stale.
-		if ( $indexer->post_needs_index( $post_id ) ) {
-			$index_result = $indexer->index_post( $post_id, false );
-
-			if ( is_wp_error( $index_result ) ) {
-				Arcio_Usage::refund_quota(); // Refund on failure
-				return $index_result;
+		$indexed = $indexer->post_needs_index( $post_id );
+		if ( $indexed ) {
+			$result = $indexer->index_post( $post_id );
+			if ( is_wp_error( $result ) ) {
+				return $result;
 			}
-
-			$was_indexed = true;
 		}
 
-		// Run analysis (quota enforcement lives inside analyze_single_post).
-		$analyze_result = $this->analyze_single_post( $post_id, ! $charged );
-
-		if ( is_wp_error( $analyze_result ) ) {
-			$error_code = $analyze_result->get_error_code();
-
-			// Partial success: the post is indexed but analysis can't run yet
-			// (e.g. only 1 post on the site — nothing to link to).
-			if ( in_array( $error_code, [ 'no_index' ], true ) ) {
-				return [
-					'indexed'     => $was_indexed,
-					'suggestions' => 0,
-					'notice'      => $analyze_result->get_error_message(),
-				];
-			}
-
-			// If it wasn't indexed here either, the full quota charge mapped to nothing, so refund it.
-			if ( ! $was_indexed ) {
-				Arcio_Usage::refund_quota();
-			}
-
-			return $analyze_result;
+		if ( ! $indexer->has_target( $post_id ) ) {
+			return [
+				'indexed'        => $indexed,
+				'analyzed'       => false,
+				'suggestions'    => 0,
+				'suggestion_ids' => [],
+				'notice'         => __( 'Ready for linking. Select this post and another related published post, then process them together. No analysis credit was used.', 'arcio' ),
+			];
 		}
 
-		// Count how many new suggestions were just created.
-		global $wpdb;
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-		$new_suggestions = (int) $wpdb->get_var(
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-			$wpdb->prepare(
-				"SELECT COUNT(*) FROM {$wpdb->prefix}arcio_suggestions
-				 WHERE source_post_id = %d AND status = 'pending'
-				   AND created_at >= DATE_SUB( NOW(), INTERVAL 10 SECOND )",
-				$post_id
-			)
-		);
-
-		// Build the result with an optional notice for the UI.
-		$result = [
-			'indexed'     => $was_indexed,
-			'suggestions' => $new_suggestions,
-		];
-
-		if ( isset( $analyze_result['notice'] ) ) {
-			$result['notice'] = $analyze_result['notice'];
+		$result = $this->analyze_single_post( $post_id );
+		if ( is_wp_error( $result ) ) {
+			$result->add_data( [ 'indexed' => $indexed ] );
+			return $result;
 		}
-
+		$result['indexed'] = $indexed;
 		return $result;
 	}
 
 	/**
-	 * Analyze a single post via WP-Cron.
-	 *
-	 * Runs the LLM analysis for the given post, saves suggestions, and
-	 * optionally applies them immediately when auto-insert is enabled.
-	 *
-	 * @return bool|WP_Error
+	 * Keep both passes in one billing unit. Only a completed result uses a
+	 * local credit, including a valid analysis with no suitable destination.
 	 */
-	public function analyze_single_post( int $post_id, bool $charge_credit = true ) {
-		global $wpdb;
-
-		// ---------------------------------------------------------------------------
-		// Free-plan quota enforcement: block analysis when the monthly limit is hit.
-		// ---------------------------------------------------------------------------
-		if ( $charge_credit && ! Arcio_Usage::claim_quota() ) {
-			return new WP_Error(
-				'arcio_monthly_limit_reached',
-				sprintf(
-					/* translators: %d: monthly analysis limit */
-					__( 'Monthly limit of %d analyses reached. Upgrade your plan for more analyses, or wait until the count resets next month.', 'arcio' ),
-					Arcio_Usage::FREE_MONTHLY_LIMIT
-				)
-			);
+	public function analyze_single_post( int $post_id ): array|WP_Error {
+		$month = null;
+		if ( ! Arcio_Usage::claim_quota( $month ) ) {
+			if ( Arcio_Usage::can_analyze() ) {
+				return new WP_Error( 'arcio_usage_unavailable', __( 'Could not reserve a credit. Please retry this post.', 'arcio' ) );
+			}
+			return new WP_Error( 'arcio_monthly_limit_reached', Arcio_Usage::limit_message() );
 		}
 
-		$openrouter = Arcio_Relay_Client::get_instance();
-		$analyzer   = new Arcio_Analyzer( $openrouter );
+		$completed = false;
+		try {
+			$analyzer = new Arcio_Analyzer( Arcio_Relay_Client::get_instance() );
+			$analysis = $analyzer->analyze_post( $post_id );
+			if ( is_wp_error( $analysis ) ) {
+				return $analysis;
+			}
 
-		$analysis = $analyzer->analyze_post( $post_id );
+			$suggestions = $analysis['suggestions'];
+			$ids         = $analyzer->save_suggestions( $suggestions, $post_id, 'arcio-managed' );
+			if ( is_wp_error( $ids ) ) {
+				return $ids;
+			}
 
-		if ( is_wp_error( $analysis ) ) {
-			Arcio_Logger::log(
-				'Failed to analyze post ' . $post_id,
-				$analysis->get_error_message()
-			);
-			if ( $charge_credit ) { Arcio_Usage::refund_quota(); }
-			return $analysis;
-		}
-
-		// analyze_post returns [ 'suggestions' => [...], 'notice' => '...' ].
-		$suggestions = $analysis['suggestions'] ?? [];
-		$notice      = $analysis['notice']      ?? '';
-
-		if ( ! empty( $suggestions ) ) {
-			// Model is fixed on the managed relay; record it for auditability.
-			$model = 'gemini-2.5-flash-lite';
-			$analyzer->save_suggestions( $suggestions, $post_id, $model );
-
-			if ( get_option( 'arcio_auto_insert', '0' ) === '1' ) {
-				$linker = new Arcio_Linker();
-
-				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-				$ids = $wpdb->get_col(
-					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-					$wpdb->prepare(
-						"SELECT id FROM {$wpdb->prefix}arcio_suggestions
-						 WHERE source_post_id = %d AND status = 'pending'
-						 ORDER BY id DESC LIMIT %d",
-						$post_id,
-						count( $suggestions )
-					)
-				);
-				foreach ( $ids as $id ) {
-					// Skip the per-post cap check: in the Action Scheduler path there
-					// is no user context, and in the AJAX path the handler already
-					// verified edit_post for this same source post.
-					$linker->apply_suggestion( (int) $id, true );
-				}
+			$notice = $analysis['notice'] ?? '';
+			if ( $suggestions && ! $ids ) {
+				$notice = __( 'Analysis complete. These suggestions have already been recorded.', 'arcio' );
+			}
+			update_post_meta( $post_id, '_arcio_analyzed', current_time( 'mysql' ) );
+			$completed = true;
+			if ( ! Arcio_Relay_Client::end_billing_unit( true ) ) {
+				$notice = trim( $notice . ' ' . __( 'Analysis saved locally. The service could not confirm your account balance. Avoid repeating this analysis.', 'arcio' ) );
+			}
+			return [
+				'analyzed'       => true,
+				'suggestions'    => count( $ids ),
+				'suggestion_ids' => $ids,
+				'notice'         => $notice,
+			];
+		} finally {
+			if ( ! $completed ) {
+				Arcio_Usage::refund_quota( $month );
 			}
 		}
-
-		update_post_meta( $post_id, '_arcio_analyzed', current_time( 'mysql' ) );
-
-		// The monthly usage counter was atomically claimed upfront.
-
-		$result = true;
-
-		if ( ! empty( $notice ) ) {
-			$result = [ 'notice' => $notice ];
-		}
-
-		return $result;
 	}
 
 	/**
@@ -360,6 +270,7 @@ class Arcio_Background {
 
 		$query = new WP_Query( [
 			'post_status'    => 'publish',
+			'has_password'   => false,
 			'post_type'      => $post_types,
 			'posts_per_page' => $limit,
 			'fields'         => 'ids',
@@ -394,6 +305,7 @@ class Arcio_Background {
 		// Total published posts.
 		$total_query = new WP_Query( [
 			'post_status'    => 'publish',
+			'has_password'   => false,
 			'post_type'      => $post_types,
 			'posts_per_page' => -1,
 			'fields'         => 'ids',
@@ -403,6 +315,7 @@ class Arcio_Background {
 		// Posts that have been analyzed.
 		$analyzed_query = new WP_Query( [
 			'post_status'    => 'publish',
+			'has_password'   => false,
 			'post_type'      => $post_types,
 			'posts_per_page' => -1,
 			'fields'         => 'ids',

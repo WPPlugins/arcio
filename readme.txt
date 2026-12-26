@@ -2,120 +2,93 @@
 Contributors: arcio, gent3861
 Tags: internal links, seo, internal linking, ai, link building
 Requires at least: 6.0
-Tested up to: 7.0
-Stable tag: 3.2.4
+Tested up to: 7.2
+Stable tag: 3.2.5
 Requires PHP: 8.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-AI-powered internal linking for WordPress. Find every missing internal link on your site and improve SEO in minutes — no API keys required.
+Find internal links between WordPress posts with AI. Review each phrase and destination before you apply a link. Includes 10 free analyses a month.
 
 == Description ==
 
-Arcio analyzes your WordPress content with AI and suggests internal links that make genuine editorial sense. Unlike keyword-matching plugins, Arcio understands what your content is actually about and surfaces the contextual links a simple text-match could never find.
+Arcio suggests links between posts and pages you have already published. It finds words in an article that could take a reader to a useful next page. You can check the destination and the reason for each suggestion before changing a post.
 
-**No API keys. No model setup. No third-party accounts.** AI is included with every plan, including the free plan. Just install, activate, and start finding link opportunities.
+For example, a garden guide might say “Run a soil test before you add fertilizer.” If you have a separate guide to testing garden soil, Arcio could suggest linking the words “soil test” to that guide.
 
-**How it works:**
+**Find your first link**
 
-1. **Indexing.** Arcio reads each post on your site and builds a structured summary of its topics, themes, and intent. Summaries are stored locally in your WordPress database.
-2. **Analysis.** When you run analysis on a post, Arcio compares it against every other post you've published and identifies the most relevant linking opportunities — with suggested anchor text, target URL, and a confidence score for each.
-3. **Review.** You see every suggestion in your WordPress admin. Approve, reject, or apply with one click. Nothing changes in your published content until you decide to act.
+1. Connect Arcio through Freemius to use the managed AI service. The free plan includes 10 analyses per month. You do not need your own AI key.
+2. Open **Arcio > Process Posts**. Select two related published articles and choose **Process Selected Posts**. Arcio prepares the summaries first so each article can serve as a destination for the other.
+3. Open **Arcio > Suggestions**. Check the phrase, destination and explanation. Choose **Approve**, then **Apply Link** when you want the edit published. Reject a suggestion if the link would distract the reader.
 
-**Key features:**
+**Review and control**
 
-* **Managed AI included** — no API keys, no credits to top up, no third-party accounts. AI is bundled with every plan.
-* **Semantic understanding** — Arcio analyzes meaning, not just keywords, so suggestions are contextually relevant.
-* **Two-pass analysis** — efficient indexing followed by a deeper analysis pass for high-quality, low-cost suggestions.
-* **Configurable confidence threshold** — tune suggestion quality to your standards.
-* **Insertion guardrails** — set a maximum number of links per post, max links to the same target post, and minimum word distance between links.
-* **Orphan post detection** — find posts on your site with zero incoming internal links.
-* **Link health monitoring** — see broken internal links and post index status from a single dashboard.
-* **One-click suggestion management** — approve, reject, apply, revert, or delete each suggestion individually, or in bulk.
-* **WordPress revisions integration** — every link insertion creates a revision so you can roll back changes safely.
-* **Custom post type support** — works with posts, pages, and any custom post type.
-* **Zero frontend impact** — no scripts or styles loaded on your site's frontend.
+* Set a confidence threshold, limit links per post and control how close links can appear.
+* Inspect link health and look for articles with no incoming internal links.
+* Keep the default two-step review or enable **Apply on approval** in **Settings > Link Insertion**. With that option enabled, confirming an approval can edit one or more published posts.
+* Use **Revert** to remove a matching applied link. Arcio skips ambiguous matches. Check the post manually if someone edited the link or its destination changed. The daily cleanup can remove the Revert action 90 days after a link is applied.
 
-**Plans and quotas:**
+**Monthly allowances**
 
-Arcio meters by analyses per month. One analysis = running Arcio on one post or page.
+* Free includes 10 analyses.
+* Starter includes 100 analyses.
+* Growth includes 500 analyses.
+* Pro includes 1,000 analyses.
+* Scale includes 5,000 analyses.
 
-* Free — 10 analyses per month
-* Starter — 100 analyses per month
-* Growth — 500 analyses per month
-* Pro — 1,000 analyses per month
-* Scale — 5,000 analyses per month
-
-There are no site limits on any plan. Install Arcio on as many WordPress sites as you like — analyses are shared across all of them. Upgrade or downgrade at any time.
-
-**Privacy:** Post titles and body text are sent to Arcio's managed AI service when you trigger an analysis. In addition, when a post or page is published or updated, its title and a short excerpt (roughly the first 300 words) are sent to generate a semantic embedding used for finding related content. No personal user data is transmitted. Content is processed in real time and is not permanently stored, logged, or sold. See the full privacy policy at https://getarcio.com/privacy-policy/.
+[Compare plans](https://getarcio.com/#pricing) · [Documentation](https://getarcio.com/documentation/) · [Support](https://wordpress.org/support/plugin/arcio/)
 
 == Installation ==
 
-1. From your WordPress dashboard, go to **Plugins > Add New** and search for "Arcio".
-2. Click **Install Now**, then **Activate**.
-3. Go to the **Arcio** menu in your WordPress admin sidebar.
-4. (Optional) Sign up for a free Arcio account when prompted to enable cloud analysis. No credit card required.
-5. Click **Index Posts** to build summaries of your existing content.
-6. Pick a post and run analysis. Review the suggestions, approve the ones you want, and apply them.
-
-That's it. No API keys to manage, no models to choose, no credits to top up.
-
-**Manual install:**
-
-1. Download the plugin ZIP from https://wordpress.org/plugins/arcio/.
-2. In WordPress, go to **Plugins > Add New > Upload Plugin** and select the ZIP.
-3. Activate and follow steps 3–6 above.
+1. Check that your site runs WordPress 6.0 or later and PHP 8.2 or later.
+2. In **Plugins > Add New**, search for **Arcio** and choose **Install Now**. You can also choose **Upload Plugin** and select the plugin ZIP.
+3. Choose **Activate**. Review the Freemius connection screen and the data described under External services. Connect to use managed AI, including free analyses. If you skip, you can review existing suggestions and connect later from the Arcio dashboard.
+4. Open **Arcio > Process Posts** and select two related published posts without passwords. Choose **Process Selected Posts**, then review the results in **Arcio > Suggestions**.
 
 == Frequently Asked Questions ==
 
-= Do I need an API key or a separate AI account? =
+= What counts as an analysis? =
 
-No. Arcio's AI runs on our managed infrastructure and is included with every plan, including the free plan. There's nothing to set up beyond activating the plugin.
+One completed analysis of one post uses one credit, even when there are no new suggestions. Creating or refreshing summaries does not use analysis credits. If there is no other eligible destination, Arcio can prepare the post and wait for you to add another. A reported analysis failure releases the local credit. If the connection drops, refresh the page to check the outcome before trying again.
 
-= How does the free plan work? =
+= When does the allowance reset? =
 
-The free plan gives you 10 analyses per calendar month with full access to all suggestion features. It's genuinely useful for small sites and a great way to evaluate Arcio before committing to a paid plan.
+The counter resets on the first day of the month in UTC. Arcio uses the local site count and applies account limits when the service supplies them. Service request limits can also affect availability.
 
-= What counts as one analysis? =
+= Why did I get no suggestions? =
 
-One analysis = running Arcio on one post or page. The analysis examines that post against your entire content library and produces suggested links. Indexing posts (the initial summary step) does not count toward your analysis quota.
+Check that at least two related articles are published, accessible without a password and selected for processing. A completed run may have found no useful new links. Arcio checks for existing suggestions, considers your confidence and spacing settings, and skips phrases it cannot place reliably.
 
-= Are there site limits? =
+= Can analysis change a published post? =
 
-No. You can install Arcio on as many WordPress sites as you want on any plan. Your monthly analysis quota is shared across all of them.
+Analysis only proposes links. By default, approval saves a decision and **Apply Link** edits the post. With **Apply on approval** enabled, an approval confirmation can apply links, including bulk approvals. Read the result for each post. WordPress can also keep a revision if your site and post type support revisions.
 
-= Will Arcio change my posts automatically? =
+= What happens when I deactivate Arcio? =
 
-No — and that's intentional. Arcio surfaces suggestions, but nothing changes in your content until you click **Apply**. You stay in full editorial control. If you do apply a link and want to undo it, every insertion uses WordPress revisions so you can roll back from the post editor.
+Applied links are standard HTML and remain in your content. Deactivation keeps Arcio's local tables. Uninstalling removes those tables, including the suggestion history. Back up your site before uninstalling.
 
-= Is my content secure? =
+= What data leaves my site? =
 
-Yes. Post content is sent to Arcio's managed AI service when you trigger an analysis, and a short excerpt (title plus roughly the first 300 words) is sent when a post is published or updated so its semantic embedding stays current. Content is processed in real time and is never permanently stored, logged, or sold. Authentication uses an HMAC signature derived from your Freemius install credentials — no plain credentials are ever transmitted.
-
-= How quickly will I see SEO results? =
-
-Internal linking improvements typically show up within 4–12 weeks as Googlebot recrawls and reweights your pages. Sites with larger archives generally see faster, more significant gains. Internal linking is a structural improvement that compounds over time, not a one-time quick fix.
-
-= Does this plugin slow down my site? =
-
-No. Arcio loads no scripts or styles on your site's frontend. All processing happens in the WordPress admin area, only when you trigger it.
-
-= What happens if I deactivate the plugin? =
-
-Links you applied to your post content remain in place — they're standard HTML links in your published content. Suggestion data and post indexes are retained in the database. If you uninstall the plugin entirely, its database tables are removed.
-
-= Can I cancel my paid plan? =
-
-Yes, anytime, from your Arcio account. Your plan stays active through the end of the current billing period.
+Review the external services below before connecting. Titles and text can contain personal information. Arcio stores summaries, search embeddings and suggestions locally. Arcio also writes diagnostic logs locally. Review them for sensitive data before sharing.
 
 == Screenshots ==
 
-1. Arcio dashboard with post index, analysis controls, and link health overview.
-2. Suggestions table showing AI-recommended internal links with anchor text, target post, and confidence score.
-3. Settings page with analysis preferences and link insertion guardrails.
+1. Dashboard with analysis usage and links to review.
+2. Suggestions with the proposed phrase, destination and explanation.
+3. Link Insertion settings for approval, spacing and link limits.
+4. Process Posts with two related articles selected.
 
 == Changelog ==
+
+= 3.2.5 =
+* Preserve backslashes and block content when applying and reverting links. Skip partial words, protected text and ambiguous placements.
+* Prepare selected summaries before analysis. Keep indexing free and explain when a second destination is needed.
+* Count simultaneous analyses correctly when a new month starts.
+* Report newly saved suggestions and distinguish completed analyses from failed requests. Retry known failures without replaying successful posts.
+* Require review before editing posts. The optional Apply on approval setting now asks for confirmation and includes bulk approvals.
+* Clarify the service connection, usage and privacy notices. Show the same processing controls with compressed and development styles.
+* Reach articles beyond the first 200 posts. Recheck visibility before queued search updates and keep the search endpoints compatible with PHP 8.6.
 
 = 3.2.4 =
 * Updated: Semantic embeddings now use Google's gemini-embedding-2 model (768 dimensions). Google shut down the previous model, text-embedding-004.
@@ -219,6 +192,9 @@ Yes, anytime, from your Arcio account. Your plan stays active through the end of
 
 == Upgrade Notice ==
 
+= 3.2.5 =
+Back up posts and review Apply on approval. This update protects new edits. Use a backup or revision to recover text affected by earlier versions.
+
 = 3.2.4 =
 Required for semantic search: Google retired the old embedding model. After updating, Arcio rebuilds stored embeddings in the background. Also corrects plan and pricing messages.
 
@@ -230,20 +206,20 @@ Critical fix: suggestion action buttons (Approve, Reject, Apply, etc.) were comp
 
 == External services ==
 
-Arcio relies on external services to analyze content and suggest internal links.
+**Freemius**
 
-**1. Arcio Managed AI Relay**
-This plugin connects to the Arcio Managed AI Relay (hosted at `https://getarcio.com/?rest_route=/arcio-relay/v1/`) to proxy requests to the AI model securely without exposing an API key in the plugin code.
-- **What is sent:** When you click "Analyze Content" or run bulk analysis, the post titles and body content are sent to this relay service. When a post or page is published or updated, its title and a short excerpt (roughly the first 300 words) are sent to generate a semantic embedding.
-- **When is it sent:** Data is sent when you explicitly trigger an analysis, when a background analysis job you started runs, and when a post or page is published or updated (embedding refresh).
-- **Privacy & Terms:**
-  - [Terms of Service](https://getarcio.com/terms/)
-  - [Privacy Policy](https://getarcio.com/privacy-policy/)
+Arcio uses the Freemius SDK for registration, account management, licensing and checkout. Review the connection screen before opting in. Connecting can share site information such as the URL, software versions, installation identifiers, and your name and email. License actions and checkout exchange account and billing information with Freemius. You can skip registration and review existing suggestions locally. Managed AI requires a connected installation.
 
-**2. Google Gemini API**
-The Arcio Managed AI Relay forwards requests to the Google Gemini API (`generativelanguage.googleapis.com`) to generate embeddings and analyze text. The plugin itself never contacts Google directly — all AI traffic goes through the Arcio relay.
-- **What is sent:** Post content and titles are forwarded by the relay to the Gemini API to understand semantic context and generate linking suggestions.
-- **When is it sent:** Data is sent only when you trigger a post analysis, or when a post embedding is generated after a post is saved or analyzed.
-- **Privacy & Terms:**
-  - [Google Privacy Policy](https://policies.google.com/privacy)
-  - [Google Terms of Service](https://policies.google.com/terms)
+[Freemius terms](https://freemius.com/terms/) · [Freemius privacy](https://freemius.com/privacy/)
+
+**Arcio managed AI service**
+
+After connection, preparing summaries and running analysis send titles, article text and relevant context such as candidate summaries to getarcio.com. Saving a supported public post or rebuilding search embeddings can send the title and up to the first 300 words, including in the background. Requests can include installation, license, plan and usage identifiers for authentication and metering. Where supported, a completion or cancellation message updates usage.
+
+[Arcio terms](https://getarcio.com/terms/) · [Arcio privacy](https://getarcio.com/privacy-policy/)
+
+**Google Gemini**
+
+The Arcio service forwards text to Google's Gemini API to prepare summaries, identify potential links, choose destinations and generate search embeddings during the operations described above. Arcio manages the AI credentials.
+
+[Gemini API terms](https://ai.google.dev/gemini-api/terms) · [Google privacy](https://policies.google.com/privacy)

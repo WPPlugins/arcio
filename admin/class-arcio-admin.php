@@ -97,9 +97,9 @@ class Arcio_Admin {
         $content = sprintf(
             '<h2>%s</h2><p>%s</p><p>%s</p><p>%s</p><p>%s</p>',
             __( 'Arcio Plugin', 'arcio' ),
-            __( 'This site uses the Arcio plugin to generate internal linking suggestions. When the site administrator manually triggers content analysis, post content is sent to Arcio\'s managed AI service for processing.', 'arcio' ),
-            __( 'The purpose of this data transmission is to analyze post content and generate contextual internal link suggestions to improve site navigation and SEO.', 'arcio' ),
-            __( 'No personal user data is transmitted to the AI service. Only post content (such as titles and body text) is sent, and only when the site administrator explicitly initiates the analysis process.', 'arcio' ),
+            __( 'This site uses Arcio for internal linking. Preparing summaries and analyzing posts sends published titles, content and relevant candidate information to the managed Arcio AI service.', 'arcio' ),
+            __( 'Saving a public, supported post can also send its title and up to the first 300 words to create a search embedding. Rebuilding embeddings can repeat this processing.', 'arcio' ),
+            __( 'Requests can include installation and license identifiers for access and usage checks. Published text can contain personal information. Arcio stores summaries, embeddings, suggestions and diagnostic logs in WordPress. Freemius manages the connection and licensing. Arcio sends text to Google Gemini for processing.', 'arcio' ),
             sprintf(
                 /* translators: %s: link to Arcio privacy policy */
                 __(
@@ -110,6 +110,25 @@ class Arcio_Admin {
         );
 
         wp_add_privacy_policy_content( __( 'Arcio', 'arcio' ), $content );
+    }
+
+    /** Offer setup only to site administrators. Local review remains available after Skip. */
+    public static function connection_notice(): void {
+        if ( Arcio_Relay_Client::is_connected() ) {
+            return;
+        }
+        ?>
+        <div class="notice notice-info inline arcio-connection">
+            <p><strong><?php esc_html_e( 'Connect Arcio to start analyzing posts', 'arcio' ); ?></strong></p>
+            <p><?php esc_html_e( 'The free plan requires a site connection through Freemius. Indexing and analysis send published content to Arcio. Saving a supported public post can send its title and up to 300 words for search. Saved suggestions remain available while disconnected.', 'arcio' ); ?></p>
+            <?php if ( current_user_can( 'manage_options' ) && function_exists( 'arcio_fs' ) ) : ?>
+                <p><a class="button button-primary" href="<?php echo esc_url( arcio_fs()->get_reconnect_url() ); ?>"><?php esc_html_e( 'Connect Arcio', 'arcio' ); ?></a>
+                <a href="https://getarcio.com/privacy-policy/" target="_blank" rel="noopener noreferrer"><?php esc_html_e( 'Privacy policy', 'arcio' ); ?></a></p>
+            <?php else : ?>
+                <p><?php esc_html_e( 'Ask your site administrator to connect Arcio.', 'arcio' ); ?></p>
+            <?php endif; ?>
+        </div>
+        <?php
     }
 
     /**
@@ -228,7 +247,7 @@ class Arcio_Admin {
             'arcio-admin',
             ARCIO_PLUGIN_URL . $css_file,
             [],
-            file_exists(ARCIO_PLUGIN_DIR . $css_file) ? filemtime(ARCIO_PLUGIN_DIR . $css_file) : ARCIO_VERSION
+            ARCIO_VERSION
         );
 
         $js_file = 'admin/js/arcio-admin' . $suffix . '.js';
@@ -239,7 +258,7 @@ class Arcio_Admin {
             'arcio-admin',
             ARCIO_PLUGIN_URL . $js_file,
             ['jquery'],
-            file_exists(ARCIO_PLUGIN_DIR . $js_file) ? filemtime(ARCIO_PLUGIN_DIR . $js_file) : ARCIO_VERSION,
+            ARCIO_VERSION,
             true
         );
 
@@ -261,8 +280,12 @@ class Arcio_Admin {
                 'analyzing_n'      => __('Analyzing %d posts...', 'arcio'),
                 'done'             => __('Analysis complete!', 'arcio'),
                 'error'            => __('An error occurred.', 'arcio'),
-                'confirm_auto'     => __('Auto-insert is enabled. Links will be inserted automatically. Continue?', 'arcio'),
-                'confirm_apply'    => __('Apply this link to the post content?', 'arcio'),
+                'confirm_auto'     => __('Apply on approval is enabled. Approving will edit the selected published posts now. Continue?', 'arcio'),
+                'confirm_delete'   => __('Permanently delete the selected suggestions?', 'arcio'),
+                'bulk_updated'     => __('Updated', 'arcio'),
+                'bulk_failed'      => __('Failed', 'arcio'),
+                'applied_posts'    => __('Links applied to posts', 'arcio'),
+                'confirm_apply'    => __('Apply the selected approved links to the published posts?', 'arcio'),
                 'confirm_revert'   => __('Remove this link from the post content?', 'arcio'),
                 'dismiss_notice'   => __('Dismiss this notice.', 'arcio'),
                 'loading'          => __('Loading...', 'arcio'),
@@ -280,9 +303,9 @@ class Arcio_Admin {
                 'deleted'          => __('Suggestion deleted.', 'arcio'),
                 'updated'          => __('Suggestion updated.', 'arcio'),
                 'select_one'       => __('Please select at least one suggestion.', 'arcio'),
-                'approve'          => __('Approve', 'arcio'),
+                'approve'          => '1' === get_option('arcio_auto_insert', '0') ? __('Approve & apply', 'arcio') : __('Approve', 'arcio'),
                 'reject'           => __('Reject', 'arcio'),
-                'apply'            => __('Apply', 'arcio'),
+                'apply'            => __('Apply Link', 'arcio'),
                 'revert'           => __('Revert', 'arcio'),
                 'delete'           => __('Delete', 'arcio'),
                 'pending'          => __('Pending', 'arcio'),

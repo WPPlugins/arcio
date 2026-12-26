@@ -3,41 +3,17 @@
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
 defined( 'ABSPATH' ) || exit;
 
-global $wpdb;
-$table = $wpdb->prefix . 'arcio_suggestions';
-
-// ---------------------------------------------------------------------------
-// Stats
-// ---------------------------------------------------------------------------
-$total_posts  = 0;
-$post_types   = arcio_get_post_types();
-foreach ( $post_types as $pt ) {
-	$counts       = wp_count_posts( $pt );
-	$total_posts += isset( $counts->publish ) ? (int) $counts->publish : 0;
-}
-
-// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-$analyzed_posts = (int) $wpdb->get_var(
-	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-	$wpdb->prepare( "SELECT COUNT(DISTINCT post_id) FROM {$wpdb->postmeta} WHERE meta_key = %s", '_arcio_analyzed' )
-);
+$progress         = ( new Arcio_Background() )->get_analysis_progress();
+$total_posts      = $progress['total_posts'];
+$analyzed_posts   = $progress['analyzed_posts'];
 $unanalyzed_posts = max( 0, $total_posts - $analyzed_posts );
+$pending          = $progress['pending_suggestions'];
+$approved         = $progress['approved_suggestions'];
+$applied          = $progress['applied_suggestions'];
+$rejected         = $progress['rejected_suggestions'];
+$quota            = Arcio_Usage::get_quota_summary();
+$auto             = '1' === get_option( 'arcio_auto_insert', '0' );
 
-// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-$pending  = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM `$table` WHERE status = %s", 'pending' ) );
-// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-$approved = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM `$table` WHERE status = %s", 'approved' ) );
-// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-$applied  = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM `$table` WHERE status = %s", 'applied' ) );
-// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-$rejected = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM `$table` WHERE status = %s", 'rejected' ) );
-// Free-plan quota summary.
-$quota = Arcio_Usage::get_quota_summary();
 ?>
 <div class="wrap arcio-dashboard"
 	data-total-posts="<?php echo esc_attr( $total_posts ); ?>"
@@ -45,8 +21,35 @@ $quota = Arcio_Usage::get_quota_summary();
 	data-unanalyzed-posts="<?php echo esc_attr( $unanalyzed_posts ); ?>"
 >
 	<h1><?php esc_html_e( 'Arcio Dashboard', 'arcio' ); ?></h1>
+	<?php Arcio_Admin::connection_notice(); ?>
 
 	<div id="arcio-notices"></div>
+
+	<section class="arcio-next-step">
+		<div class="arcio-next-copy">
+			<?php if ( $pending || $approved ) : ?>
+				<h2><?php esc_html_e( 'Review your next link', 'arcio' ); ?></h2>
+				<p><?php esc_html_e( 'Check the phrase in context. Does the destination answer the reader’s question?', 'arcio' ); ?></p>
+			<?php elseif ( $total_posts < 2 ) : ?>
+				<h2><?php esc_html_e( 'Start with two related posts', 'arcio' ); ?></h2>
+				<p><?php esc_html_e( 'Publish two related posts or pages so each has a possible destination. A single post can be indexed for free.', 'arcio' ); ?></p>
+			<?php else : ?>
+				<h2><?php echo $analyzed_posts ? esc_html__( 'Find more internal links', 'arcio' ) : esc_html__( 'Find your first internal link', 'arcio' ); ?></h2>
+				<p><?php esc_html_e( 'Select two related published posts in Process Posts. Arcio prepares both summaries for free and uses one credit per completed analysis.', 'arcio' ); ?></p>
+			<?php endif; ?>
+			<p class="arcio-review-mode"><?php echo $auto
+				? esc_html__( 'Apply on approval is on. Confirming approval edits the published post.', 'arcio' )
+				: esc_html__( 'Manual review is on. Approve saves your decision. Apply Link edits the post.', 'arcio' ); ?></p>
+		</div>
+		<div class="arcio-next-actions">
+			<?php if ( $pending || $approved || $quota['limit_reached'] ) : ?>
+				<a class="button button-primary button-large" href="<?php echo esc_url( admin_url( 'admin.php?page=arcio-suggestions' ) ); ?>"><?php esc_html_e( 'Review Suggestions', 'arcio' ); ?></a>
+			<?php endif; ?>
+			<?php if ( Arcio_Relay_Client::is_connected() && ! $quota['limit_reached'] ) : ?>
+				<a class="button button-large <?php echo $pending || $approved ? '' : 'button-primary'; ?>" href="<?php echo esc_url( admin_url( 'admin.php?page=arcio-process' ) ); ?>"><?php esc_html_e( 'Process Posts', 'arcio' ); ?></a>
+			<?php endif; ?>
+		</div>
+	</section>
 
 	<!-- Stats cards -->
 	<div class="arcio-stats-grid">
@@ -64,120 +67,33 @@ $quota = Arcio_Usage::get_quota_summary();
 		</div>
 		<div class="arcio-stat-card arcio-stat-applied">
 			<span class="stat-number"><?php echo esc_html( number_format_i18n( $applied ) ); ?></span>
-			<span class="stat-label"><?php esc_html_e( 'Links Applied', 'arcio' ); ?></span>
+			<span class="stat-label"><?php esc_html_e( 'Applied Links', 'arcio' ); ?></span>
 		</div>
 	</div>
 
-	<!-- Quick action: process posts -->
-	<?php if ( $unanalyzed_posts > 0 ) : ?>
-	<div class="arcio-panel" style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
-		<p style="margin:0; color:#1d2327;">
-			<?php
-			printf(
-				/* translators: %s: number of unprocessed posts */
-				esc_html( _n( '%s post hasn\'t been analyzed yet.', '%s posts haven\'t been analyzed yet.', $unanalyzed_posts, 'arcio' ) ),
-				'<strong>' . esc_html( number_format_i18n( $unanalyzed_posts ) ) . '</strong>'
-			);
-			?>
-		</p>
-		<a href="<?php echo esc_url( admin_url( 'admin.php?page=arcio-process' ) ); ?>" class="button button-primary" style="white-space:nowrap;">
-			<?php esc_html_e( 'Process Posts →', 'arcio' ); ?>
-		</a>
-	</div>
-	<?php endif; ?>
-
-	<!-- Free-plan usage meter -->
-	<?php if ( ! $quota['is_premium'] ) : ?>
-	<div class="arcio-panel arcio-usage-panel" style="border-left: 4px solid <?php echo esc_attr( $quota['limit_reached'] ? '#d63638' : '#2271b1' ); ?>;">
-		<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
-			<div>
-				<h2 style="margin:0 0 4px;">
-					<?php if ( $quota['limit_reached'] ) : ?>
-						<?php esc_html_e( 'Monthly Limit Reached', 'arcio' ); ?>
-					<?php else : ?>
-						<?php esc_html_e( 'Free Plan Usage', 'arcio' ); ?>
-					<?php endif; ?>
-				</h2>
-				<p style="margin:0; color:#646970;">
-					<?php
-					printf(
-						/* translators: 1: analyses used, 2: monthly limit */
-						esc_html__( '%1$d of %2$d analyses used this month.', 'arcio' ),
-						(int) $quota['used'],
-						(int) $quota['limit']
-					);
-					if ( $quota['limit_reached'] ) {
-						echo ' ';
-						esc_html_e( 'Resets on the 1st of next month.', 'arcio' );
-					}
-					?>
-				</p>
-				<!-- Progress bar -->
-				<?php $pct = min( 100, (int) round( ( $quota['limit'] > 0 ? ( $quota['used'] / $quota['limit'] ) : 0 ) * 100 ) ); ?>
-				<div style="margin-top:10px; background:#dde0e4; border-radius:4px; height:8px; width:260px; max-width:100%;">
-					<div style="
-						width:<?php echo esc_attr( $pct ); ?>%;
-						background:<?php echo esc_attr( $quota['limit_reached'] ? '#d63638' : '#2271b1' ); ?>;
-						height:8px;
-						border-radius:4px;
-						transition:width .3s;
-					"></div>
-				</div>
-			</div>
-			<?php if ( ! empty( $quota['upgrade_url'] ) ) : ?>
-			<a href="<?php echo esc_url( $quota['upgrade_url'] ); ?>" class="button button-primary" style="white-space:nowrap;">
-				<?php esc_html_e( 'Upgrade plan', 'arcio' ); ?>
-			</a>
+	<div class="arcio-panel arcio-usage-panel">
+		<div class="arcio-quota-heading">
+			<h2><?php echo 'account' === $quota['scope'] ? esc_html__( 'Monthly account usage', 'arcio' ) : esc_html__( 'Monthly site usage', 'arcio' ); ?></h2>
+			<?php if ( ! empty( $quota['upgrade_url'] ) && current_user_can( 'manage_options' ) ) : ?>
+				<a href="<?php echo esc_url( $quota['upgrade_url'] ); ?>"><?php esc_html_e( 'View plans', 'arcio' ); ?></a>
 			<?php endif; ?>
 		</div>
+		<p><?php
+			printf(
+				/* translators: 1: analyses used, 2: plan allowance, 3: credits remaining. */
+				esc_html__( '%1$s of %2$s analyses used this month. %3$s remaining.', 'arcio' ),
+				esc_html( number_format_i18n( $quota['used'] ) ),
+				esc_html( number_format_i18n( $quota['limit'] ) ),
+				esc_html( number_format_i18n( $quota['remaining'] ) )
+			);
+		?></p>
+		<div class="arcio-quota-track" aria-hidden="true">
+			<div class="arcio-quota-fill" style="width:<?php echo esc_attr( min( 100, round( 100 * $quota['used'] / $quota['limit'] ) ) ); ?>%"></div>
+		</div>
 		<?php if ( $quota['limit_reached'] ) : ?>
-		<p style="margin:12px 0 0; color:#d63638; font-weight:600;">
-			<?php esc_html_e( 'Analysis is paused until next month or until you upgrade.', 'arcio' ); ?>
-		</p>
+			<p><?php esc_html_e( 'New analyses pause until the monthly reset. Saved suggestions are still available to review and apply.', 'arcio' ); ?></p>
 		<?php endif; ?>
 	</div>
-	<?php endif; ?>
-
-	<!-- Pending suggestions panel -->
-	<?php if ( $pending > 0 ) : ?>
-	<div class="arcio-panel">
-		<h2>
-			<?php esc_html_e( 'Pending Review', 'arcio' ); ?>
-			<span class="arcio-badge"><?php echo esc_html( number_format_i18n( $pending ) ); ?></span>
-		</h2>
-		<p>
-			<?php
-			printf(
-				/* translators: %s: number of pending suggestions */
-				esc_html( _n( 'You have %s suggestion awaiting review.', 'You have %s suggestions awaiting review.', $pending, 'arcio' ) ),
-				'<strong>' . esc_html( number_format_i18n( $pending ) ) . '</strong>'
-			);
-			?>
-		</p>
-		<a href="<?php echo esc_url( admin_url( 'admin.php?page=arcio-suggestions' ) ); ?>" class="button button-primary">
-			<?php esc_html_e( 'Review Suggestions', 'arcio' ); ?>
-		</a>
-	</div>
-	<?php endif; ?>
-
-	<!-- Applied links panel -->
-	<?php if ( $applied > 0 ) : ?>
-	<div class="arcio-panel">
-		<h2><?php esc_html_e( 'Applied Links', 'arcio' ); ?></h2>
-		<p>
-			<?php
-			printf(
-				/* translators: %s: number of applied links */
-				esc_html( _n( '%s internal link has been inserted into your content.', '%s internal links have been inserted into your content.', $applied, 'arcio' ) ),
-				'<strong>' . esc_html( number_format_i18n( $applied ) ) . '</strong>'
-			);
-			?>
-		</p>
-		<a href="<?php echo esc_url( admin_url( 'admin.php?page=arcio-suggestions&status=applied' ) ); ?>" class="button">
-			<?php esc_html_e( 'View Applied Links', 'arcio' ); ?>
-		</a>
-	</div>
-	<?php endif; ?>
 
 	<!-- Summary of all statuses -->
 	<div class="arcio-panel">
@@ -196,7 +112,7 @@ $quota = Arcio_Usage::get_quota_summary();
 					<td><?php echo esc_html( number_format_i18n( $pending ) ); ?></td>
 					<td>
 						<?php if ( $pending > 0 ) : ?>
-						<a href="<?php echo esc_url( admin_url( 'admin.php?page=arcio-suggestions&status=pending' ) ); ?>">
+						<a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin.php?page=arcio-suggestions&status=pending' ), 'arcio_suggestions_filter' ) ); ?>">
 							<?php esc_html_e( 'View', 'arcio' ); ?>
 						</a>
 						<?php else : ?>
@@ -209,7 +125,7 @@ $quota = Arcio_Usage::get_quota_summary();
 					<td><?php echo esc_html( number_format_i18n( $approved ) ); ?></td>
 					<td>
 						<?php if ( $approved > 0 ) : ?>
-						<a href="<?php echo esc_url( admin_url( 'admin.php?page=arcio-suggestions&status=approved' ) ); ?>">
+						<a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin.php?page=arcio-suggestions&status=approved' ), 'arcio_suggestions_filter' ) ); ?>">
 							<?php esc_html_e( 'View', 'arcio' ); ?>
 						</a>
 						<?php else : ?>
@@ -222,7 +138,7 @@ $quota = Arcio_Usage::get_quota_summary();
 					<td><?php echo esc_html( number_format_i18n( $applied ) ); ?></td>
 					<td>
 						<?php if ( $applied > 0 ) : ?>
-						<a href="<?php echo esc_url( admin_url( 'admin.php?page=arcio-suggestions&status=applied' ) ); ?>">
+						<a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin.php?page=arcio-suggestions&status=applied' ), 'arcio_suggestions_filter' ) ); ?>">
 							<?php esc_html_e( 'View', 'arcio' ); ?>
 						</a>
 						<?php else : ?>
@@ -235,7 +151,7 @@ $quota = Arcio_Usage::get_quota_summary();
 					<td><?php echo esc_html( number_format_i18n( $rejected ) ); ?></td>
 					<td>
 						<?php if ( $rejected > 0 ) : ?>
-						<a href="<?php echo esc_url( admin_url( 'admin.php?page=arcio-suggestions&status=rejected' ) ); ?>">
+						<a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin.php?page=arcio-suggestions&status=rejected' ), 'arcio_suggestions_filter' ) ); ?>">
 							<?php esc_html_e( 'View', 'arcio' ); ?>
 						</a>
 						<?php else : ?>

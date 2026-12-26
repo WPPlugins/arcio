@@ -22,6 +22,7 @@ $pct_used = $plan_limit > 0 ? min( 100, round( ( $used / $plan_limit ) * 100 ) )
 
 <div class="wrap arcio-settings">
   <h1><?php esc_html_e('Arcio — Settings', 'arcio'); ?></h1>
+	<?php Arcio_Admin::connection_notice(); ?>
 
   <!-- Tab navigation -->
   <nav class="nav-tab-wrapper">
@@ -78,9 +79,9 @@ $pct_used = $plan_limit > 0 ? min( 100, round( ( $used / $plan_limit ) * 100 ) )
           <tr>
             <td style="font-weight:600;"><?php esc_html_e('AI service', 'arcio'); ?></td>
             <td>
-              <span class="arcio-badge arcio-badge--green"><?php esc_html_e('Arcio Managed (Gemini)', 'arcio'); ?></span>
+              <span class="arcio-badge arcio-badge--green"><?php esc_html_e('Managed by Arcio', 'arcio'); ?></span>
               <p class="description">
-                <?php esc_html_e('Your plugin is connected to the Arcio managed AI service. No API key is required.', 'arcio'); ?>
+                <?php esc_html_e('Arcio manages the AI service. You do not need a separate AI API key.', 'arcio'); ?>
               </p>
             </td>
           </tr>
@@ -98,10 +99,10 @@ $pct_used = $plan_limit > 0 ? min( 100, round( ( $used / $plan_limit ) * 100 ) )
 
       <div class="notice notice-info inline" style="margin:20px 0;max-width:580px;">
         <p>
-          <strong><?php esc_html_e('Privacy:', 'arcio'); ?></strong>
+          <strong><?php esc_html_e('How Arcio uses your content', 'arcio'); ?><br></strong>
           <?php echo wp_kses_post( sprintf(
             /* translators: 1: Terms of Service URL, 2: Privacy Policy URL */
-            __( 'When you analyze posts, their titles and body text are sent to Arcio\'s managed AI service for processing. No personal user data is transmitted. Data is sent only when an administrator triggers analysis. By using this service, you agree to our <a href="%1$s" target="_blank" rel="noopener noreferrer">Terms of Service</a> and <a href="%2$s" target="_blank" rel="noopener noreferrer">Privacy Policy</a>.', 'arcio' ),
+            __( 'Indexing and analysis send published content to the Arcio AI service. Saving a supported public post or rebuilding search embeddings can send its title and up to 300 words. Requests can include installation and license identifiers. Review our <a href="%1$s" target="_blank" rel="noopener noreferrer">Terms of Service</a> and <a href="%2$s" target="_blank" rel="noopener noreferrer">Privacy Policy</a>.', 'arcio' ),
             'https://getarcio.com/terms/',
             'https://getarcio.com/privacy-policy/'
           ) ); ?>
@@ -202,7 +203,7 @@ $pct_used = $plan_limit > 0 ? min( 100, round( ( $used / $plan_limit ) * 100 ) )
     <div id="insertion-settings" class="arcio-tab-content" style="display:none">
       <table class="form-table" role="presentation">
         <tr>
-          <th scope="row"><?php esc_html_e('Auto-Insert Links', 'arcio'); ?></th>
+          <th scope="row"><?php esc_html_e('Apply on approval', 'arcio'); ?></th>
           <td>
             <label>
               <input
@@ -212,16 +213,17 @@ $pct_used = $plan_limit > 0 ? min( 100, round( ( $used / $plan_limit ) * 100 ) )
                 value="1"
                 <?php checked(get_option('arcio_auto_insert', '0'), '1'); ?>
               >
-              <?php esc_html_e('Automatically insert approved links into post content', 'arcio'); ?>
+              <?php esc_html_e('Apply links as soon as I approve them', 'arcio'); ?>
             </label>
+            <p class="description"><?php esc_html_e('Analysis only creates suggestions. By default you approve a link and apply it in two separate steps.', 'arcio'); ?></p>
             <div
               id="auto-insert-warning"
               class="notice notice-warning inline"
               <?php echo get_option('arcio_auto_insert') !== '1' ? 'style="display:none"' : ''; ?>
             >
               <p>
-                <strong><?php esc_html_e('Warning:', 'arcio'); ?></strong>
-                <?php esc_html_e('With auto-insert enabled, links will be inserted into your posts automatically after analysis without manual review. WordPress revisions are kept so you can roll back. Use with caution on production sites.', 'arcio'); ?>
+                <strong><?php esc_html_e('Published posts will change.', 'arcio'); ?></strong>
+                <?php esc_html_e('Approving a suggestion will also apply it after you confirm. This includes bulk approvals. Leave this off to review first and use Apply Link separately.', 'arcio'); ?>
               </p>
             </div>
           </td>
@@ -241,7 +243,7 @@ $pct_used = $plan_limit > 0 ? min( 100, round( ( $used / $plan_limit ) * 100 ) )
               class="small-text"
             >
             <p class="description">
-              <?php esc_html_e('Stop auto-inserting links once a post already has this many internal links.', 'arcio'); ?>
+              <?php esc_html_e('Stop adding links once a post already has this many internal links.', 'arcio'); ?>
             </p>
           </td>
         </tr>
@@ -295,5 +297,3 @@ $pct_used = $plan_limit > 0 ? min( 100, round( ( $used / $plan_limit ) * 100 ) )
 
   </form>
 </div><!-- .wrap.arcio-settings -->
-
-
